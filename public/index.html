@@ -117,7 +117,7 @@ audio{width:100%;margin-top:8px}
       <button type="button" onclick="search()">주변 이야기 찾기</button>
     </div>
     <div class="survey-box">
-      <label>20곳 커버리지 조사 (일본어·서버에서 1초 간격)</label>
+      <label>20곳 커버리지 조사 (선택한 언어·서버에서 1초 간격)</label>
       <button type="button" class="sec" id="btnSurvey" onclick="runCoverageSurvey()">전체 조사</button>
       <div id="surveyStatus" class="survey-status"></div>
       <a href="#" id="copySurvey" style="display:none;font-size:12px" onclick="copySurveyTable();return false">표 복사하기</a>
@@ -591,7 +591,7 @@ function showDemo(reason){
   setDiag('<div class="diag-compare">관광지 —곳 / 이야기 '+items.length+'개</div>'
     +'반경 안 이야기 '+items.length+'개 (전체 '+items.length+'), 가장 가까운 이야기 '+near);
   window._themeImgByTid={};
-  render(items,$('lang').value);
+  try{render(items,$('lang').value);}catch(e){console.error(e);msg('데모 화면을 표시하지 못했어요.',1);}
 }
 
 function showFetchError(err,fallback){
@@ -637,6 +637,14 @@ function showEmptyStories(lang,rad,storyTotal,themeTotal,nearestKm){
   $('list').innerHTML=emptyHtml;
 }
 async function search(){
+  try{
+    await runSearch();
+  }catch(e){
+    console.error(e);
+    msg('예기치 않은 오류가 났어요. 잠시 후 다시 시도하거나 한국어(ko)로 바꿔 보세요.',1);
+  }
+}
+async function runSearch(){
   if(!pos){msg('먼저 위치를 설정해주세요.',1);return;}
   const lang=$('lang').value,rad=$('rad').value;
   msg('불러오는 중…');
