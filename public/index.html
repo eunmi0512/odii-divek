@@ -48,13 +48,13 @@ audio{width:100%;margin-top:8px}
 .survey-status{font-size:12px;color:#555;margin:8px 0;line-height:1.5}
 .chip-bar-wrap{position:sticky;top:0;z-index:8;background:linear-gradient(#f4f5f7 85%,transparent);padding:6px 0 10px;margin-bottom:4px}
 .chip-bar{display:flex;gap:6px;overflow-x:auto;flex-wrap:nowrap;-webkit-overflow-scrolling:touch;padding:2px 0 4px;scrollbar-width:thin}
-.chip{flex:0 0 auto;padding:6px 11px;border-radius:999px;font-size:12px;border:1px solid #d0d0dc;background:#fff;cursor:pointer;white-space:nowrap}
+.chip{flex:0 0 auto;min-height:44px;padding:10px 14px;border-radius:999px;font-size:13px;border:1px solid #ddd;background:#fff;color:#333;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center}
 .chip.on{background:#5b5bd6;color:#fff;border-color:#5b5bd6}
-.chip.pending{opacity:.6;background:#eee;color:#777;border-color:#ddd}
+.chip.pending{opacity:.75;background:#eee;color:#555;border-color:#ccc}
 .item-row{display:flex;gap:10px;align-items:center;padding:10px 12px;background:#fff;border-radius:12px;margin-bottom:6px;box-shadow:0 1px 2px rgba(0,0,0,.06);cursor:pointer;border:1px solid transparent}
 .item-row.open{border-color:#c8c8f0}
-.thumb,.thumb-empty{width:52px;height:52px;border-radius:8px;flex:0 0 52px;object-fit:cover;background:#e5e5ec}
-.thumb-empty{display:flex;align-items:center;justify-content:center;font-size:10px;color:#999;text-align:center}
+.thumb,.thumb-ph{width:52px;height:52px;border-radius:8px;flex:0 0 52px;object-fit:cover;background:#e5e5ec}
+.group-row{background:#f8f8fc}
 .item-main{flex:1;min-width:0}
 .item-title{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .item-meta{font-size:11px;color:#666;margin-top:2px}
@@ -173,29 +173,84 @@ function parseTotalCount(j,fallback){
 function themeCategoryOf(x){
   return x.themaCategory||x.themeCategory||'';
 }
-const BUCKETS=['궁·유적','사찰','박물관·전시','거리·마을','기타'];
+const BUCKETS=['궁·유적','사찰','박물관·전시','다리·거리·마을','기타'];
 const PENDING_CHIPS=['맛집','카페'];
 window._allItems=[];
+window._displayUnits=[];
+window._themeImgByTid={};
 window._activeFilter='all';
 window._showCount=5;
 window._expandedId=null;
 
+function mapCategoryFromText(text){
+  const t=String(text||'');
+  if(/궁|宮|門|門|palace|fortress|유적|王|성$|城/.test(t)) return '궁·유적';
+  if(/寺|사찰|절|암$|temple|불국|석굴|祗園/.test(t)) return '사찰';
+  if(/博物館|박물관|美術館|미술|museum|gallery|전시|ギャラリー/.test(t)) return '박물관·전시';
+  if(/橋|桥|다리|마을|村|거리|골목|한옥|路|road|village|bridge|街/.test(t)) return '다리·거리·마을';
+  return null;
+}
 function inferBucket(x){
   const cat=themeCategoryOf(x);
-  const blob=(cat+' '+(x.title||'')+' '+(x.audioTitle||'')).toLowerCase();
-  const test=(re)=>re.test(blob);
   if(cat){
-    if(test(/궁|성|유적|palace|fortress|heritage/)) return '궁·유적';
-    if(test(/사찰|절|temple|불국|석굴/)) return '사찰';
-    if(test(/박물관|미술|museum|gallery|전시/)) return '박물관·전시';
-    if(test(/거리|마을|골목|한옥|길|road|village/)) return '거리·마을';
-    return '기타';
+    const m=mapCategoryFromText(cat);
+    if(m) return m;
   }
-  if(test(/궁|경복|창덕|수원|화성|성$|유적|탑|gate/)) return '궁·유적';
-  if(test(/사찰|절|암|불국|석굴|대흥/)) return '사찰';
-  if(test(/박물관|미술관|전시|gallery|museum/)) return '박물관·전시';
-  if(test(/한옥|거리|골목|마을|황리|인사|북촌|감천/)) return '거리·마을';
-  return '기타';
+  const blob=[x.title,x.audioTitle,cat].filter(Boolean).join(' ');
+  return mapCategoryFromText(blob)||'기타';
+}
+function normalizeTitleKey(t){
+  return String(t||'').replace(/\([^)]*\)/g,'').replace(/（[^）]*）/g,'').replace(/\s+/g,'').toLowerCase();
+}
+function groupSimilarItems(items){
+  const units=[];
+  const used=new Set();
+  for(let i=0;i<items.length;i++){
+    if(used.has(i)) continue;
+    const a=items[i];
+    const group=[a];
+    used.add(i);
+    const ka=normalizeTitleKey(a.title);
+    for(let j=i+1;j<items.length;j++){
+      if(used.has(j)) continue;
+      const b=items[j];
+      const kb=normalizeTitleKey(b.title);
+      const similar=ka&&kb&&(ka===kb||ka.includes(kb)||kb.includes(ka));
+      const close=Math.abs(a._d-b._d)<100;
+      if(similar&&close){group.push(b);used.add(j);}
+    }
+    if(group.length>1) units.push({kind:'group',items:group});
+    else units.push({kind:'single',item:a});
+  }
+  return units;
+}
+function unitPrimary(u){return u.kind==='group'?u.items[0]:u.item;}
+function placeholderSvg(bucket){
+  const pal={
+    '궁·유적':{bg:'#ebe3f8',c:'#6b4fa8'},
+    '사찰':{bg:'#e3f0e8',c:'#3d7a55'},
+    '박물관·전시':{bg:'#e5eef8',c:'#3d6a9a'},
+    '다리·거리·마을':{bg:'#f8ece3',c:'#a86b3d'},
+    '기타':{bg:'#ececf2',c:'#666'},
+  }[bucket]||{bg:'#ececf2',c:'#666'};
+  const icon={
+    '궁·유적':'M32 12L14 28h6v20h24V28h6L32 12z',
+    '사찰':'M32 10L18 26h4v22h20V26h4L32 10zm0 10v16',
+    '박물관·전시':'M16 48V22l16-8 16 8v26H16zm8-6h16v-14l-8-4-8 4v14z',
+    '다리·거리·마을':'M12 40h40v6H12v-6zm6-18l4 4 4-8 4 8 4-4 4 6v10H18V28l4 6z',
+    '기타':'M20 44h24v4H20v-4zm2-26h20l-2 20H24l-2-20z',
+  }[bucket]||'M22 22h20v20H22z';
+  const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="10" fill="'+pal.bg+'"/>'
+    +'<path fill="'+pal.c+'" d="'+icon+'"/></svg>';
+  return 'data:image/svg+xml,'+encodeURIComponent(svg);
+}
+function resolveImage(x){
+  let u=normalizeMediaUrl(x.imageUrl);
+  if(u) return {src:u,placeholder:false};
+  const tid=x.tid!=null?String(x.tid):'';
+  if(tid&&window._themeImgByTid[tid]) return {src:window._themeImgByTid[tid],placeholder:false,fromTheme:true};
+  const b=inferBucket(x);
+  return {src:placeholderSvg(b),placeholder:true};
 }
 function hasJapanese(x){
   if($('lang').value==='jp') return true;
@@ -206,10 +261,11 @@ function fmtPlayMin(x){
   if(!x.playTime) return '';
   return Math.round(x.playTime/60*10)/10+'분';
 }
-function bucketCounts(items){
-  const c={전체:items.length,日本語あり:0};
+function bucketCounts(units){
+  const c={전체:units.length,日本語あり:0};
   BUCKETS.forEach(b=>{c[b]=0;});
-  items.forEach(x=>{
+  units.forEach(u=>{
+    const x=unitPrimary(u);
     c[inferBucket(x)]++;
     if(hasJapanese(x)) c['日本語あり']++;
   });
@@ -222,14 +278,14 @@ function setChipFilter(id){
   }
   window._activeFilter=id;
   window._showCount=5;
-  renderChipBar(window._allItems);
+  renderChipBar(window._displayUnits);
   renderList();
 }
-function renderChipBar(items){
+function renderChipBar(units){
   const wrap=$('chipWrap');
-  if(!items.length){wrap.style.display='none';return;}
+  if(!units.length){wrap.style.display='none';return;}
   wrap.style.display='block';
-  const c=bucketCounts(items);
+  const c=bucketCounts(units);
   const chips=[{id:'all',label:'전체 '+c['전체']}];
   BUCKETS.forEach(b=>chips.push({id:b,label:b+' '+(c[b]||0)}));
   chips.push({id:'jp',label:'日本語あり '+(c['日本語あり']||0)});
@@ -241,12 +297,12 @@ function renderChipBar(items){
       +(ch.pending?esc(ch.label)+' · 준비 중':esc(ch.label))+'</button>';
   }).join('');
 }
-function filteredItems(){
-  const all=window._allItems;
+function filteredUnits(){
+  const all=window._displayUnits;
   const f=window._activeFilter;
   if(f==='all') return all;
-  if(f==='jp') return all.filter(hasJapanese);
-  return all.filter(x=>inferBucket(x)===f);
+  if(f==='jp') return all.filter(u=>hasJapanese(unitPrimary(u)));
+  return all.filter(u=>inferBucket(unitPrimary(u))===f);
 }
 function showMoreStories(){
   window._showCount+=5;
@@ -267,20 +323,20 @@ function attachDist(items){
   items.sort((a,b)=>a._d-b._d);
   return items;
 }
-let mediaStats={cards:0,imgHas:0,imgOk:0,audHas:0,audOk:0};
+let mediaStats={cards:0,imgHas:0,imgOk:0,imgFail:0,audHas:0,audNoUrl:0,audOk:0,audFail:0};
 window._imgState={};
 window._audState={};
 
 function resetMediaStats(cardCount){
-  mediaStats={cards:cardCount,imgHas:0,imgOk:0,audHas:0,audOk:0};
+  mediaStats={cards:cardCount,imgHas:0,imgOk:0,imgFail:0,audHas:0,audNoUrl:0,audOk:0,audFail:0};
   window._imgState={};
   window._audState={};
 }
 function updateMediaSummary(){
   const el=$('medSummary');
   if(!el) return;
-  el.textContent='카드 '+mediaStats.cards+'개 중 사진 주소 있는 것 '+mediaStats.imgHas+'개 · 실제 표시된 것 '
-    +mediaStats.imgOk+'개 · 음성 주소 있는 것 '+mediaStats.audHas+'개 · 재생 가능한 것 '+mediaStats.audOk+'개';
+  el.textContent='카드 '+mediaStats.cards+'개 · 사진 주소 있음 '+mediaStats.imgHas+' · 표시 성공 '+mediaStats.imgOk
+    +' · 음성 주소 없음 '+mediaStats.audNoUrl+' · 재생 가능 '+mediaStats.audOk+' · 음성 불러오기 실패 '+mediaStats.audFail;
 }
 function setDiag(html){
   $('diag').innerHTML=html?'<div class="diag">'+html+'<div id="medSummary" class="med-summary"></div></div>':'';
@@ -297,6 +353,8 @@ function mediaProxyUrl(u){return '/api/media?u='+encodeURIComponent(u);}
 function mediaHost(u){try{return new URL(u).hostname;}catch{return '';}}
 
 function markImgOk(i){
+  const el=document.getElementById('img-'+i)||document.getElementById('imgd-'+i);
+  if(el&&el.dataset.placeholder==='1') return;
   if(window._imgState[i]?.ok) return;
   window._imgState[i]={ok:true};
   mediaStats.imgOk++;
@@ -304,6 +362,10 @@ function markImgOk(i){
 }
 function onImgErr(img,i){
   const st=window._imgState[i]||{};
+  if(img.dataset.placeholder==='1'){
+    img.src=placeholderSvg(inferBucket((window._shownItems||[])[i]||{}));
+    return;
+  }
   const proxy=img.getAttribute('data-proxy');
   if(!st.proxyTried&&proxy){
     st.proxyTried=true;
@@ -311,6 +373,10 @@ function onImgErr(img,i){
     img.src=proxy;
     return;
   }
+  mediaStats.imgFail++;
+  updateMediaSummary();
+  const ph=img.getAttribute('data-ph');
+  if(ph){img.src=ph;img.dataset.placeholder='1';return;}
   img.style.display='none';
   const fail=document.getElementById('imgfail-'+i);
   if(fail) fail.classList.add('show');
@@ -334,14 +400,23 @@ function onAudErr(aud){
     aud.load();
     return;
   }
+  if(!window._audState[i]?.failCounted){
+    mediaStats.audFail++;
+    window._audState[i]={...(window._audState[i]||{}),failCounted:true};
+    updateMediaSummary();
+  }
   aud.style.display='none';
   const err=document.getElementById('auderr-'+i);
   if(err) err.hidden=false;
 }
 function countMediaFields(items){
   items.forEach(x=>{
-    if(normalizeMediaUrl(x.imageUrl)) mediaStats.imgHas++;
+    const hasStory=!!normalizeMediaUrl(x.imageUrl);
+    const tid=x.tid!=null?String(x.tid):'';
+    const hasTheme=tid&&window._themeImgByTid[tid];
+    if(hasStory||hasTheme) mediaStats.imgHas++;
     if(normalizeMediaUrl(x.audioUrl)) mediaStats.audHas++;
+    else mediaStats.audNoUrl++;
   });
   updateMediaSummary();
 }
@@ -370,8 +445,7 @@ function showDemo(reason){
   const near=fmtDist(items[0]._d);
   setDiag('<div class="diag-compare">관광지 —곳 / 이야기 '+items.length+'개</div>'
     +'반경 안 이야기 '+items.length+'개 (전체 '+items.length+'), 가장 가까운 이야기 '+near);
-  resetMediaStats(items.length);
-  countMediaFields(items);
+  window._themeImgByTid={};
   render(items,$('lang').value);
 }
 
@@ -394,9 +468,15 @@ async function search(){
     const storyTotal=parseTotalCount(storyRes.j,storyItems.length);
     let themeItems=[];
     let themeTotal=0;
+    window._themeImgByTid={};
     if(themeRes.j&&!themeRes.err){
       themeItems=parseOdiiItems(themeRes.j);
       themeTotal=parseTotalCount(themeRes.j,themeItems.length);
+      themeItems.forEach(t=>{
+        const tid=t.tid!=null?String(t.tid):'';
+        const img=normalizeMediaUrl(t.imageUrl);
+        if(tid&&img) window._themeImgByTid[tid]=img;
+      });
     }else if(themeRes.err&&themeRes.err!=='demo'){
       themeTotal=themeItems.length;
     }
@@ -419,8 +499,6 @@ async function search(){
         +(nearestKm!=null?nearestKm.toFixed(1)+'km':'—');
       $('status').innerHTML='';
       setDiag(compare+summary);
-      resetMediaStats(storyItems.length);
-      countMediaFields(storyItems);
       render(storyItems,lang);
     }else{
       summary=nearestKm!=null
@@ -436,20 +514,24 @@ async function search(){
 }
 
 function renderThumb(x,i){
-  const direct=normalizeMediaUrl(x.imageUrl);
-  if(!direct) return '<div class="thumb-empty">주소 없음</div>';
-  const proxy=mediaProxyUrl(direct);
-  return '<img class="thumb" id="img-'+i+'" data-direct="'+esc(direct)+'" data-proxy="'+esc(proxy)+'" src="'+esc(direct)+'" loading="lazy" alt="" '
+  const r=resolveImage(x);
+  const ph=placeholderSvg(inferBucket(x));
+  if(r.placeholder){
+    return '<img class="thumb thumb-ph" id="img-'+i+'" data-placeholder="1" data-ph="'+esc(ph)+'" src="'+esc(r.src)+'" alt="">';
+  }
+  const proxy=mediaProxyUrl(r.src);
+  return '<img class="thumb" id="img-'+i+'" data-direct="'+esc(r.src)+'" data-proxy="'+esc(proxy)+'" data-ph="'+esc(ph)+'" src="'+esc(r.src)+'" loading="lazy" alt="" '
     +'onload="markImgOk('+i+')" onerror="onImgErr(this,'+i+')">';
 }
 function renderImageBlock(x,i){
-  const direct=normalizeMediaUrl(x.imageUrl);
-  if(!direct){
-    return '<div class="noimg">이미지 주소 없음</div>';
+  const r=resolveImage(x);
+  const ph=placeholderSvg(inferBucket(x));
+  if(r.placeholder){
+    return '<div class="img-slot"><img class="thumb-ph" id="imgd-'+i+'" data-placeholder="1" src="'+esc(r.src)+'" style="width:100%;height:160px;object-fit:cover;border-radius:10px" alt=""></div>';
   }
-  const proxy=mediaProxyUrl(direct);
-  const host=esc(mediaHost(direct));
-  return '<div class="img-slot"><img id="imgd-'+i+'" data-direct="'+esc(direct)+'" data-proxy="'+esc(proxy)+'" src="'+esc(direct)+'" loading="lazy" alt="" '
+  const proxy=mediaProxyUrl(r.src);
+  const host=esc(mediaHost(r.src));
+  return '<div class="img-slot"><img id="imgd-'+i+'" data-direct="'+esc(r.src)+'" data-proxy="'+esc(proxy)+'" data-ph="'+esc(ph)+'" src="'+esc(r.src)+'" loading="lazy" alt="" '
     +'onload="markImgOk('+i+')" onerror="onImgErr(this,'+i+')">'
     +'<div class="img-fail noimg" id="imgfail-'+i+'"><span>이미지 불러오기 실패</span><span class="host">'+host+'</span></div></div>';
 }
@@ -468,37 +550,64 @@ function renderAudioBlock(x,i){
 }
 
 function renderList(){
-  const items=filteredItems();
-  const shown=items.slice(0,window._showCount);
-  window._shownItems=shown;
-  $('btnMore').style.display=items.length>window._showCount?'block':'none';
+  const units=filteredUnits();
+  const shown=units.slice(0,window._showCount);
+  window._shownUnits=shown;
+  window._shownItems=shown.map(u=>unitPrimary(u));
+  $('btnMore').style.display=units.length>window._showCount?'block':'none';
   let html='';
-  shown.forEach((x,i)=>{
-    const id='item-'+window._activeFilter+'-'+i;
+  shown.forEach((u,si)=>{
+    const id=(u.kind==='group'?'grp-':'item-')+window._activeFilter+'-'+si;
+    const open=window._expandedId===id;
+    if(u.kind==='group'){
+      const x=u.items[0];
+      const d=fmtDist(x._d);
+      const cat=inferBucket(x);
+      html+='<div class="item-row group-row'+(open?' open':'')+'" onclick="toggleItemDetail(\''+id+'\')">'
+        +renderThumb(x,si)
+        +'<div class="item-main"><div class="item-title">비슷한 이야기 '+u.items.length+'개</div>'
+        +'<div class="item-meta">'+d+' · '+esc(cat)+' · '+esc(x.title)+' 등</div></div>'
+        +'<button type="button" class="item-play sec" onclick="playRow(event,'+si+')">▶</button></div>';
+      if(open){
+        html+='<div class="item-detail open">';
+        u.items.forEach((it,gi)=>{
+          const idx=si*50+gi;
+          html+='<div style="margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid #eee">'
+            +'<div class="item-title" style="margin-bottom:6px">'+esc(it.title)+'</div>'
+            +renderImageBlock(it,idx)+'<div class="script" style="margin-top:8px;font-size:13px;line-height:1.6">'+esc(it.script)+'</div>'
+            +renderAudioBlock(it,idx)+'</div>';
+        });
+        html+='</div>';
+      }
+      return;
+    }
+    const x=u.item;
     const d=fmtDist(x._d);
     const mins=fmtPlayMin(x);
     const cat=inferBucket(x);
-    const open=window._expandedId===id;
     html+='<div class="item-row'+(open?' open':'')+'" onclick="toggleItemDetail(\''+id+'\')">'
-      +renderThumb(x,i)
+      +renderThumb(x,si)
       +'<div class="item-main"><div class="item-title">'+esc(x.title)+'</div>'
       +'<div class="item-meta">'+d+(mins?' · '+mins:'')+' · '+esc(cat)+(themeCategoryOf(x)?' · '+esc(themeCategoryOf(x)):'')+'</div></div>'
-      +'<button type="button" class="item-play sec" onclick="playRow(event,'+i+')">▶</button></div>';
+      +'<button type="button" class="item-play sec" onclick="playRow(event,'+si+')">▶</button></div>';
     if(open){
-      html+='<div class="item-detail open">'+renderImageBlock(x,i)
+      html+='<div class="item-detail open">'+renderImageBlock(x,si)
         +'<div class="script" style="margin-top:8px;font-size:13px;line-height:1.6">'+esc(x.script)+'</div>'
-        +renderAudioBlock(x,i)+'</div>';
+        +renderAudioBlock(x,si)+'</div>';
     }
   });
   $('list').innerHTML=html;
-  window._items=shown;window._filteredItems=items;
+  window._items=window._shownItems;
 }
 function render(items,lang){
   window._allItems=items;
+  window._displayUnits=groupSimilarItems(items);
   window._activeFilter='all';
   window._showCount=5;
   window._expandedId=null;
-  renderChipBar(items);
+  resetMediaStats(window._displayUnits.length);
+  countMediaFields(items);
+  renderChipBar(window._displayUnits);
   renderList();
   window._lang=lang;
 }

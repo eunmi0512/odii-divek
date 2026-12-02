@@ -424,7 +424,11 @@ function isSafeMediaContentType(contentType) {
     .split(';')[0]
     .trim()
     .toLowerCase();
-  return base.startsWith('image/') || base.startsWith('audio/');
+  if (base === 'image/svg+xml') return false;
+  return (
+    (base.startsWith('image/') && base !== 'image/svg+xml') ||
+    base.startsWith('audio/')
+  );
 }
 
 function normalizeMediaTarget(raw) {
@@ -613,7 +617,6 @@ async function handleOdiiProxy(req, res, baseUrl, params) {
         error: 'upstream_error',
         message:
           '오디 API가 JSON이 아닌 응답을 반환했습니다. 인증키 상태를 확인해 주세요.',
-        detail: e.safePreview,
       });
       return;
     }
