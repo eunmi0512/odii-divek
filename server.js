@@ -382,7 +382,7 @@ function validateCoords(lat, lng) {
   return { lat: la, lng: ln };
 }
 
-const MEDIA_MAX_BYTES = 12 * 1024 * 1024;
+const MEDIA_MAX_BYTES = 20 * 1024 * 1024;
 const MEDIA_TIMEOUT_MS = 30000;
 
 function isAllowedMediaHost(hostname) {
@@ -400,10 +400,9 @@ function isAllowedMediaHost(hostname) {
     return false;
   }
   if (h === 'odii.kr' || h.endsWith('.odii.kr')) return true;
-  if (h === 'knto.or.kr' || h.endsWith('.visitkorea.or.kr')) return true;
-  if (/\.go\.kr$/i.test(h) || /\.or\.kr$/i.test(h)) return true;
-  if (/^[a-z0-9.-]+\.kt\.co\.kr$/i.test(h)) return true;
-  if (/^[a-z0-9.-]+\.ktimg\.com$/i.test(h)) return true;
+  if (h === 'knto.or.kr' || h.endsWith('.knto.or.kr')) return true;
+  if (h === 'visitkorea.or.kr' || h.endsWith('.visitkorea.or.kr')) return true;
+  if (h === 'korean.visitkorea.or.kr') return true;
   return false;
 }
 
