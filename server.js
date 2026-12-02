@@ -55,14 +55,47 @@ let odiiCallsToday = { dayKey: '', count: 0 };
 const rateByIp = new Map();
 
 function clientIp(req) {
-  const xff = req.headers['x-forwarded-for'];
-  if (typeof xff === 'string' && xff.trim()) {
-    return xff.split(',')[0].trim();
+  const peer = req.socket?.remoteAddress || '';
+  const normalized = peer.startsWith('::ffff:') ? peer.slice(7) : peer;
+  const fromEdge =
+    normalized === '127.0.0.1' ||
+    normalized === '::1' ||
+    normalized.startsWith('10.') ||
+    normalized.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(normalized);
+  if (fromEdge) {
+    const xff = req.headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim()) {
+      const parts = xff
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (parts.length) return parts[parts.length - 1];
+    }
   }
-  if (Array.isArray(xff) && xff[0]) {
-    return String(xff[0]).trim();
+  return normalized || 'unknown';
+}
+
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Content-Security-Policy':
+    "default-src 'self'; img-src 'self' https: data: blob:; media-src 'self' https: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'",
+};
+
+function parseRequestUrl(req) {
+  try {
+    const host = req.headers.host;
+    if (!host || !/^[\w.:-]+$/.test(String(host))) return null;
+    const path = req.url || '/';
+    if (!path.startsWith('/')) return null;
+    return new URL(path, `http://${host}`);
+  } catch {
+    return null;
   }
-  return req.socket.remoteAddress || 'unknown';
+}
+
+function writeHead(res, status, headers) {
+  res.writeHead(status, { ...SECURITY_HEADERS, ...headers });
 }
 
 function rateLimitState(ip) {
@@ -317,8 +350,18 @@ function redactSecrets(text) {
 }
 
 function sendJson(res, status, body) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  writeHead(res, status, {
+    'Content-Type': 'application/json; charset=utf-8',
+  });
   res.end(JSON.stringify(body));
+}
+
+function assertOdiiBudget() {
+  if (odiiBudgetRemaining() <= 0) {
+    const err = new Error('odii_daily_cap');
+    err.code = 'odii_daily_cap';
+    throw err;
+  }
 }
 
 function parseQuery(url) {
@@ -342,6 +385,28 @@ function validateCoords(lat, lng) {
 const MEDIA_MAX_BYTES = 12 * 1024 * 1024;
 const MEDIA_TIMEOUT_MS = 30000;
 
+function isAllowedMediaHost(hostname) {
+  const h = String(hostname || '').toLowerCase();
+  if (!h || h.includes('..') || !/^[a-z0-9.-]+$/.test(h)) return false;
+  if (h === 'localhost' || h.endsWith('.local')) return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return false;
+  if (
+    h.startsWith('10.') ||
+    h.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+    h === '127.0.0.1' ||
+    h === '0.0.0.0'
+  ) {
+    return false;
+  }
+  if (h === 'odii.kr' || h.endsWith('.odii.kr')) return true;
+  if (h === 'knto.or.kr' || h.endsWith('.visitkorea.or.kr')) return true;
+  if (/\.go\.kr$/i.test(h) || /\.or\.kr$/i.test(h)) return true;
+  if (/^[a-z0-9.-]+\.kt\.co\.kr$/i.test(h)) return true;
+  if (/^[a-z0-9.-]+\.ktimg\.com$/i.test(h)) return true;
+  return false;
+}
+
 function isAllowedMediaUrl(href) {
   let u;
   try {
@@ -349,27 +414,17 @@ function isAllowedMediaUrl(href) {
   } catch {
     return false;
   }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-  const h = u.hostname.toLowerCase();
-  if (
-    h === 'localhost' ||
-    h === '127.0.0.1' ||
-    h.endsWith('.local') ||
-    h.startsWith('10.') ||
-    h.startsWith('192.168.') ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(h)
-  ) {
-    return false;
-  }
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return false;
-  return (
-    /\.(go\.kr|or\.kr)$/.test(h) ||
-    h.includes('odii') ||
-    h.includes('visitkorea') ||
-    h.includes('knto') ||
-    h.includes('.kt') ||
-    h.includes('sfj')
-  );
+  if (u.protocol !== 'https:') return false;
+  if (u.username || u.password) return false;
+  return isAllowedMediaHost(u.hostname);
+}
+
+function isSafeMediaContentType(contentType) {
+  const base = String(contentType || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  return base.startsWith('image/') || base.startsWith('audio/');
 }
 
 function normalizeMediaTarget(raw) {
@@ -386,28 +441,53 @@ async function fetchMediaBuffer(targetUrl) {
   try {
     const res = await fetch(targetUrl, {
       signal: ac.signal,
-      redirect: 'follow',
-      headers: { Accept: '*/*' },
+      redirect: 'manual',
+      headers: { Accept: 'image/*,audio/*' },
     });
+    if (res.status >= 300 && res.status < 400) {
+      const err = new Error('redirect_not_allowed');
+      err.code = 'redirect_not_allowed';
+      throw err;
+    }
     if (!res.ok) {
       const err = new Error('upstream_bad_status');
       err.code = 'upstream_bad_status';
       throw err;
     }
-    const ct = res.headers.get('content-type') || 'application/octet-stream';
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > MEDIA_MAX_BYTES) {
-      const err = new Error('too_large');
-      err.code = 'too_large';
+    const ct = res.headers.get('content-type') || '';
+    if (!isSafeMediaContentType(ct)) {
+      const err = new Error('unsafe_content_type');
+      err.code = 'unsafe_content_type';
       throw err;
     }
-    return { ct, buf };
+  const safeCt = ct.split(';')[0].trim();
+    if (!res.body) {
+      const err = new Error('empty_body');
+      err.code = 'empty_body';
+      throw err;
+    }
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > MEDIA_MAX_BYTES) {
+        const err = new Error('too_large');
+        err.code = 'too_large';
+        throw err;
+      }
+      chunks.push(value);
+    }
+    return { ct: safeCt, buf: Buffer.concat(chunks) };
   } finally {
     clearTimeout(timer);
   }
 }
 
 async function proxyLocationList(baseUrl, params) {
+  assertOdiiBudget();
   const key = process.env.ODII_KEY;
   if (!key || !String(key).trim()) {
     const err = new Error('missing_key');
@@ -476,8 +556,8 @@ async function handleMediaProxy(req, res, targetParam) {
   }
   try {
     const { ct, buf } = await fetchMediaBuffer(target);
-    res.writeHead(200, {
-      'Content-Type': ct.split(';')[0].trim(),
+    writeHead(res, 200, {
+      'Content-Type': ct,
       'Cache-Control': 'public, max-age=3600',
     });
     res.end(buf);
@@ -501,11 +581,19 @@ async function handleOdiiProxy(req, res, baseUrl, params) {
   try {
     const data = await proxyLocationList(baseUrl, params);
     const body = JSON.stringify(data);
-    res.writeHead(200, {
+    writeHead(res, 200, {
       'Content-Type': 'application/json; charset=utf-8',
     });
     res.end(redactSecrets(body));
   } catch (e) {
+    if (e.code === 'odii_daily_cap') {
+      sendJson(res, 429, {
+        error: 'odii_daily_cap',
+        message: '오늘 오디 API 호출 한도에 도달했습니다. 내일 다시 시도해 주세요.',
+        odiiCallsToday: odiiCallsToday.count,
+      });
+      return;
+    }
     if (e.code === 'missing_key') {
       sendJson(res, 503, {
         error: 'missing_odii_key',
@@ -558,14 +646,19 @@ function serveStatic(req, res, pathname) {
       res.writeHead(err.code === 'ENOENT' ? 404 : 500).end();
       return;
     }
-    res.writeHead(200, { 'Content-Type': contentType(full) });
+    writeHead(res, 200, { 'Content-Type': contentType(full) });
     res.end(data);
   });
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host}`);
+  const url = parseRequestUrl(req);
+  if (!url) {
+    sendJson(res, 400, { error: 'bad_request', message: '잘못된 요청입니다.' });
+    return;
+  }
 
+  try {
   if (req.method === 'GET' && url.pathname === '/api/media') {
     const ip = clientIp(req);
     if (!consumeRateLimit(ip)) {
@@ -631,7 +724,18 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  res.writeHead(405).end();
+  writeHead(res, 405, {});
+  res.end();
+  } catch {
+    if (!res.headersSent) {
+      sendJson(res, 500, {
+        error: 'internal_error',
+        message: '서버 처리 중 오류가 발생했습니다.',
+      });
+    } else {
+      res.end();
+    }
+  }
 });
 
 server.listen(PORT, '127.0.0.1', () => {
