@@ -5,8 +5,10 @@ const { URL } = require('url');
 
 const PORT = Number(process.env.PORT) || 43123;
 const PUBLIC = path.join(__dirname, 'public');
-const ODII_BASE =
+const ODII_STORY_BASE =
   'https://apis.data.go.kr/B551011/Odii/storyLocationBasedList';
+const ODII_THEME_BASE =
+  'https://apis.data.go.kr/B551011/Odii/themeLocationBasedList';
 const KEY_HINT =
   'ODII_KEY가 설정되어 있지 않습니다. Cursor 앱의 Secrets에서 ODII_KEY(공공데이터포털 인증키)를 추가한 뒤 앱을 다시 배포해 주세요.';
 
@@ -113,7 +115,7 @@ function validateCoords(lat, lng) {
   return { lat: la, lng: ln };
 }
 
-async function proxyStories(params) {
+async function proxyLocationList(baseUrl, params) {
   const key = process.env.ODII_KEY;
   if (!key || !String(key).trim()) {
     const err = new Error('missing_key');
@@ -130,8 +132,9 @@ async function proxyStories(params) {
 
   const radius = String(params.radius).replace(/[^\d]/g, '') || '1000';
   const lang = String(params.lang).slice(0, 8);
+  const rows = Math.min(100, Math.max(1, Number(params.numOfRows) || 30));
 
-  const upstream = new URL(ODII_BASE);
+  const upstream = new URL(baseUrl);
   upstream.searchParams.set('serviceKey', key.trim());
   upstream.searchParams.set('MobileOS', 'ETC');
   upstream.searchParams.set('MobileApp', 'DiveK');
@@ -140,7 +143,7 @@ async function proxyStories(params) {
   upstream.searchParams.set('mapY', String(coords.lat));
   upstream.searchParams.set('radius', radius);
   upstream.searchParams.set('langCode', lang);
-  upstream.searchParams.set('numOfRows', '30');
+  upstream.searchParams.set('numOfRows', String(rows));
   upstream.searchParams.set('pageNo', '1');
 
   const ac = new AbortController();
@@ -171,6 +174,52 @@ async function proxyStories(params) {
   return parsed;
 }
 
+async function handleOdiiProxy(req, res, baseUrl, params) {
+  try {
+    const data = await proxyLocationList(baseUrl, params);
+    const body = JSON.stringify(data);
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+    });
+    res.end(redactSecrets(body));
+  } catch (e) {
+    if (e.code === 'missing_key') {
+      sendJson(res, 503, {
+        error: 'missing_odii_key',
+        message: KEY_HINT,
+      });
+      return;
+    }
+    if (e.code === 'invalid_coords') {
+      sendJson(res, 400, {
+        error: 'invalid_coords',
+        message: '위도·경도(lat, lng)를 올바르게 보내 주세요.',
+      });
+      return;
+    }
+    if (e.code === 'upstream_not_json') {
+      sendJson(res, 502, {
+        error: 'upstream_error',
+        message:
+          '오디 API가 JSON이 아닌 응답을 반환했습니다. 인증키 상태를 확인해 주세요.',
+        detail: e.safePreview,
+      });
+      return;
+    }
+    if (e.name === 'AbortError') {
+      sendJson(res, 504, {
+        error: 'timeout',
+        message: '오디 API 응답이 지연되어 중단했습니다.',
+      });
+      return;
+    }
+    sendJson(res, 502, {
+      error: 'proxy_error',
+      message: '오디 API 호출 중 문제가 발생했습니다.',
+    });
+  }
+}
+
 function serveStatic(req, res, pathname) {
   let filePath = pathname === '/' ? '/index.html' : pathname;
   filePath = path.normalize(filePath).replace(/^(\.\.(\/|\\|$))+/, '');
@@ -194,7 +243,10 @@ function serveStatic(req, res, pathname) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
 
-  if (req.method === 'GET' && url.pathname === '/api/stories') {
+  if (
+    req.method === 'GET' &&
+    (url.pathname === '/api/stories' || url.pathname === '/api/themes')
+  ) {
     const ip = clientIp(req);
     if (!consumeRateLimit(ip)) {
       sendJson(res, 429, {
@@ -205,49 +257,9 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     const params = parseQuery(url);
-    try {
-      const data = await proxyStories(params);
-      const body = JSON.stringify(data);
-      res.writeHead(200, {
-        'Content-Type': 'application/json; charset=utf-8',
-      });
-      res.end(redactSecrets(body));
-    } catch (e) {
-      if (e.code === 'missing_key') {
-        sendJson(res, 503, {
-          error: 'missing_odii_key',
-          message: KEY_HINT,
-        });
-        return;
-      }
-      if (e.code === 'invalid_coords') {
-        sendJson(res, 400, {
-          error: 'invalid_coords',
-          message: '위도·경도(lat, lng)를 올바르게 보내 주세요.',
-        });
-        return;
-      }
-      if (e.code === 'upstream_not_json') {
-        sendJson(res, 502, {
-          error: 'upstream_error',
-          message:
-            '오디 API가 JSON이 아닌 응답을 반환했습니다. 인증키 상태를 확인해 주세요.',
-          detail: e.safePreview,
-        });
-        return;
-      }
-      if (e.name === 'AbortError') {
-        sendJson(res, 504, {
-          error: 'timeout',
-          message: '오디 API 응답이 지연되어 중단했습니다.',
-        });
-        return;
-      }
-      sendJson(res, 502, {
-        error: 'proxy_error',
-        message: '오디 API 호출 중 문제가 발생했습니다.',
-      });
-    }
+    const baseUrl =
+      url.pathname === '/api/themes' ? ODII_THEME_BASE : ODII_STORY_BASE;
+    await handleOdiiProxy(req, res, baseUrl, params);
     return;
   }
 

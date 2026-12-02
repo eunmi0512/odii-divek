@@ -31,6 +31,9 @@ audio{width:100%;margin-top:8px}
 .credit{font-size:11px;color:#888;text-align:center;margin:16px 0}
 .tag{display:inline-block;font-size:11px;background:#eef;color:#44a;border-radius:6px;padding:2px 6px;margin-right:4px}
 .info{background:#eef2ff;color:#334;padding:10px;border-radius:10px;font-size:12px;margin-bottom:12px;line-height:1.5}
+.diag{font-size:13px;background:#fff;padding:10px 12px;border-radius:12px;margin-bottom:12px;border:1px solid #e2e2ec;line-height:1.55}
+.diag-compare{font-weight:600;color:#3a3a8a;margin-bottom:4px}
+.cat{font-size:11px;color:#666;margin-top:4px}
 </style>
 </head>
 <body>
@@ -52,13 +55,13 @@ audio{width:100%;margin-top:8px}
       <button type="button" onclick="useGPS()">📍 내 위치 사용</button>
       <select id="preset" onchange="usePreset()">
         <option value="">직접 선택(테스트용)</option>
-        <option value="35.8346,129.2190">경주 불국사</option>
-        <option value="35.8344,129.2247">경주 석굴암 방면</option>
         <option value="37.5796,126.9770">서울 경복궁</option>
         <option value="37.5636,126.9822">서울 명동</option>
-        <option value="37.5563,126.9236">서울 홍대</option>
         <option value="35.1587,129.1604">부산 해운대</option>
         <option value="33.4580,126.9425">제주 성산일출봉</option>
+        <option value="35.8346,129.2190">경주 불국사</option>
+        <option value="35.8344,129.2247">경주 석굴암 방면</option>
+        <option value="37.5563,126.9236">서울 홍대</option>
         <option value="34.4766,126.6155">해남 대흥사</option>
       </select>
     </div>
@@ -69,6 +72,7 @@ audio{width:100%;margin-top:8px}
   </div>
 
   <div id="status"></div>
+  <div id="diag"></div>
   <div id="list"></div>
   <div class="credit">출처: 한국관광공사 오디(Odii) 관광지 오디오 가이드정보 (공공데이터포털)</div>
 </div>
@@ -95,11 +99,61 @@ function dist(a,b,c,d){const R=6371000,r=Math.PI/180,dl=(c-a)*r,dn=(d-b)*r;
   const x=Math.sin(dl/2)**2+Math.cos(a*r)*Math.cos(c*r)*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(x));}
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 
+function fmtDist(m){
+  if(!Number.isFinite(m)) return '—';
+  return m<1000?Math.round(m)+'m':(m/1000).toFixed(1)+'km';
+}
+function parseOdiiItems(j){
+  const it=j.response&&j.response.body&&j.response.body.items;
+  const raw=it&&it.item!=null?it.item:[];
+  if(!raw) return [];
+  return Array.isArray(raw)?raw.filter(Boolean):[raw];
+}
+function parseTotalCount(j,fallback){
+  const b=j.response&&j.response.body;
+  const h=j.response&&j.response.header;
+  const n=b&&b.totalCount!=null?Number(b.totalCount):NaN;
+  if(Number.isFinite(n)&&n>=0) return n;
+  const nh=h&&h.totalCount!=null?Number(h.totalCount):NaN;
+  if(Number.isFinite(nh)&&nh>=0) return nh;
+  return fallback;
+}
+function themeCategoryOf(x){
+  return x.themaCategory||x.themeCategory||'';
+}
+function attachDist(items){
+  items.forEach(x=>{x._d=dist(pos.lat,pos.lng,+x.mapY,+x.mapX);});
+  items.sort((a,b)=>a._d-b._d);
+  return items;
+}
+function setDiag(html){
+  $('diag').innerHTML=html?'<div class="diag">'+html+'</div>':'';
+}
+function apiErr(j,r){
+  if(r.status===429) return j.message||'요청이 많아 잠시 후 다시 시도해 주세요.';
+  if(r.status===503&&j.error==='missing_odii_key') return {demo:true,message:j.message};
+  if(!r.ok) return j.message||j.error||'요청 실패';
+  const h=j.response&&j.response.header;
+  if(h&&h.resultCode&&h.resultCode!=='0000') return 'API 오류 '+h.resultCode+': '+(h.resultMsg||'');
+  return null;
+}
+async function fetchOdii(path,rad,lang){
+  const q=new URLSearchParams({lat:String(pos.lat),lng:String(pos.lng),radius:String(rad),lang});
+  const r=await fetch(path+'?'+q.toString());
+  const txt=await r.text();
+  let j;
+  try{j=JSON.parse(txt);}catch{return {r,j:null,err:'응답을 해석하지 못했어요.'};}
+  const err=apiErr(j,r);
+  return {r,j,err};
+}
+
 function showDemo(reason){
   msg(reason||'지금은 데모 모드입니다. Cursor Secrets에 ODII_KEY를 넣고 앱을 다시 배포하면 실제 데이터를 볼 수 있어요.');
-  const items=DEMO.map(x=>({...x,mapY:String(pos.lat+0.002),mapX:String(pos.lng+0.002)}));
-  items.forEach(x=>x._d=dist(pos.lat,pos.lng,+x.mapY,+x.mapX));
-  items.sort((a,b)=>a._d-b._d);
+  const items=DEMO.map(x=>({...x,mapY:String(pos.lat+0.002),mapX:String(pos.lng+0.002),themaCategory:'(데모) 문화유산'}));
+  attachDist(items);
+  const near=fmtDist(items[0]._d);
+  setDiag('<div class="diag-compare">관광지 —곳 / 이야기 '+items.length+'개</div>'
+    +'반경 안 이야기 '+items.length+'개 (전체 '+items.length+'), 가장 가까운 이야기 '+near);
   render(items,$('lang').value);
 }
 
@@ -107,48 +161,69 @@ async function search(){
   if(!pos){msg('먼저 위치를 설정해주세요.',1);return;}
   const lang=$('lang').value,rad=$('rad').value;
   msg('불러오는 중…');
-  const q=new URLSearchParams({lat:String(pos.lat),lng:String(pos.lng),radius:rad,lang});
+  $('diag').innerHTML='';$('list').innerHTML='';
   try{
-    const r=await fetch('/api/stories?'+q.toString());
-    const txt=await r.text();
-    let j;
-    try{j=JSON.parse(txt);}catch{
-      msg('응답을 해석하지 못했어요. 잠시 후 다시 시도해 주세요.',1);$('list').innerHTML='';return;
+    const [storyRes,themeRes]=await Promise.all([
+      fetchOdii('/api/stories',rad,lang),
+      fetchOdii('/api/themes',rad,lang),
+    ]);
+  if(storyRes.err&&storyRes.err.demo){showDemo(storyRes.err.message);return;}
+  if(storyRes.err){msg(storyRes.err,1);return;}
+  if(storyRes.j==null){msg(storyRes.err||'이야기 API 오류',1);return;}
+    let storyItems=attachDist(parseOdiiItems(storyRes.j));
+    const storyTotal=parseTotalCount(storyRes.j,storyItems.length);
+    let themeItems=[];
+    let themeTotal=0;
+    if(themeRes.j&&!themeRes.err){
+      themeItems=parseOdiiItems(themeRes.j);
+      themeTotal=parseTotalCount(themeRes.j,themeItems.length);
+    }else if(themeRes.err&&themeRes.err!=='demo'){
+      themeTotal=themeItems.length;
     }
-    if(r.status===503&&j.error==='missing_odii_key'){
-      showDemo(j.message);
-      return;
+
+    let nearestKm=null;
+    if(storyItems.length){
+      nearestKm=storyItems[0]._d/1000;
+    }else{
+      const wide=await fetchOdii('/api/stories','100000',lang);
+      if(!wide.err&&wide.j){
+        const far=attachDist(parseOdiiItems(wide.j));
+        if(far.length) nearestKm=far[0]._d/1000;
+      }
     }
-    if(r.status===429){
-      msg(j.message||'요청이 많아 잠시 후 다시 시도해 주세요.',1);$('list').innerHTML='';return;
+
+    const compare='<div class="diag-compare">관광지 '+themeTotal+'곳 / 이야기 '+storyTotal+'개</div>';
+    let summary;
+    if(storyItems.length){
+      summary='반경 안 이야기 '+storyItems.length+'개 (전체 '+storyTotal+'), 가장 가까운 이야기 '
+        +(nearestKm!=null?nearestKm.toFixed(1)+'km':'—');
+      $('status').innerHTML='';
+      setDiag(compare+summary);
+      render(storyItems,lang);
+    }else{
+      summary=nearestKm!=null
+        ?'이 반경에는 없어요. 가장 가까운 이야기는 '+nearestKm.toFixed(1)+' km 떨어져 있어요.'
+        :'이 반경에는 없어요. 더 넓은 범위에서도 가까운 이야기를 찾지 못했어요.';
+      $('status').innerHTML='';
+      setDiag(compare+esc(summary));
+      $('list').innerHTML='';
     }
-    if(!r.ok){
-      const m=j.message||j.error||'요청 실패';
-      msg(m,1);$('list').innerHTML='';return;
-    }
-    const h=j.response&&j.response.header;
-    if(h&&h.resultCode!=='0000'){msg('API 오류 '+h.resultCode+': '+(h.resultMsg||''),1);$('list').innerHTML='';return;}
-    let it=j.response&&j.response.body&&j.response.body.items;
-    it=it&&it.item?it.item:[];
-    const items=Array.isArray(it)?it:[it];
-    if(!items.length){msg('이 반경에는 이야기가 없어요. 반경을 늘리거나 언어를 바꿔보세요.');$('list').innerHTML='';return;}
-    $('status').innerHTML='';
-    items.forEach(x=>x._d=dist(pos.lat,pos.lng,+x.mapY,+x.mapX));
-    items.sort((a,b)=>a._d-b._d);
-    render(items,lang);
   }catch(e){
-    msg('네트워크 오류가 났어요. 연결을 확인한 뒤 다시 시도해 주세요.',1);$('list').innerHTML='';
+    msg('네트워크 오류가 났어요. 연결을 확인한 뒤 다시 시도해 주세요.',1);$('list').innerHTML='';setDiag('');
   }
 }
 
 function render(items,lang){
   $('list').innerHTML=items.map((x,i)=>{
-    const d=x._d<1000?Math.round(x._d)+'m':(x._d/1000).toFixed(1)+'km';
+    const d=fmtDist(x._d);
+    const cat=themeCategoryOf(x);
+    const catLine=cat?'<div class="cat">'+esc(cat)+'</div>':'';
     const img=x.imageUrl?'<img src="'+esc(x.imageUrl)+'" loading="lazy" onerror="this.outerHTML=\'<div class=noimg>이미지 없음</div>\'">':'<div class="noimg">이미지 없음</div>';
     const au=x.audioUrl?'<audio controls preload="none" src="'+esc(x.audioUrl)+'"></audio>'
       :'<div style="margin-top:8px"><span class="tag">음원 없음</span><button type="button" class="sm sec" onclick="speak('+i+')">▶ 대본 음성으로 듣기(TTS)</button> <button type="button" class="sm sec" onclick="speechSynthesis.cancel()">■</button></div>';
     return '<div class="card">'+img+'<div class="cb"><div class="t">'+esc(x.title)+'</div>'
       +'<div class="d">📍 '+d+' · '+esc(x.audioTitle||'')+(x.playTime?' · '+Math.round(x.playTime/60*10)/10+'분':'')+'</div>'
+      +catLine
       +'<div class="script clamp" id="s'+i+'">'+esc(x.script)+'</div>'
       +'<button type="button" class="sm sec" style="margin-top:6px" onclick="document.getElementById(\'s'+i+'\').classList.toggle(\'clamp\')">대본 펼치기/접기</button>'
       +au+'</div></div>';
