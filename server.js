@@ -24,6 +24,17 @@ const SURVEY_GAP_MS = 1000;
 const SURVEY_MAX_RUNS_PER_DAY = 2;
 const ODII_DAILY_SOFT_CAP = 980;
 
+const ODII_LANG_CODES = new Set(['jp', 'ko', 'en', 'cn1']);
+
+function normalizeOdiiLang(raw) {
+  const s = String(raw || 'jp')
+    .trim()
+    .toLowerCase();
+  if (s === 'ja') return 'jp';
+  if (ODII_LANG_CODES.has(s)) return s;
+  return 'jp';
+}
+
 const COVERAGE_SPOTS = [
   { name: '서울 경복궁', lat: 37.5796, lng: 126.977 },
   { name: '서울 북촌한옥마을', lat: 37.5826, lng: 126.9835 },
@@ -370,7 +381,7 @@ function parseQuery(url) {
     lat: q.get('lat'),
     lng: q.get('lng'),
     radius: q.get('radius') || '1000',
-    lang: q.get('lang') || 'jp',
+    lang: normalizeOdiiLang(q.get('lang')),
   };
 }
 
@@ -506,7 +517,7 @@ async function proxyLocationList(baseUrl, params) {
   }
 
   const radius = String(params.radius).replace(/[^\d]/g, '') || '1000';
-  const lang = String(params.lang).slice(0, 8);
+  const lang = normalizeOdiiLang(params.lang);
   const rows = Math.min(100, Math.max(1, Number(params.numOfRows) || 30));
 
   const upstream = new URL(baseUrl);
@@ -532,16 +543,38 @@ async function proxyLocationList(baseUrl, params) {
       headers: { Accept: 'application/json' },
     });
     const raw = await response.text();
-    const safeText = redactSecrets(raw);
+    const safePreview = redactSecrets(raw).slice(0, 200).replace(/\s+/g, ' ');
     let parsed;
     try {
       parsed = JSON.parse(raw);
     } catch {
+      console.log(
+        JSON.stringify({
+          evt: 'odii_upstream',
+          lang,
+          path: baseUrl.includes('theme') ? 'theme' : 'story',
+          httpStatus: response.status,
+          parse: 'fail',
+          preview: safePreview,
+        })
+      );
       const err = new Error('upstream_not_json');
       err.code = 'upstream_not_json';
-      err.safePreview = safeText.slice(0, 400);
+      err.safePreview = safePreview;
       throw err;
     }
+    const h = parsed?.response?.header;
+    console.log(
+      JSON.stringify({
+        evt: 'odii_upstream',
+        lang,
+        path: baseUrl.includes('theme') ? 'theme' : 'story',
+        httpStatus: response.status,
+        resultCode: h?.resultCode ?? null,
+        resultMsg: h?.resultMsg ? String(h.resultMsg).slice(0, 80) : null,
+        preview: safePreview,
+      })
+    );
     return parsed;
   } finally {
     clearTimeout(timer);
@@ -583,11 +616,10 @@ async function handleMediaProxy(req, res, targetParam) {
 async function handleOdiiProxy(req, res, baseUrl, params) {
   try {
     const data = await proxyLocationList(baseUrl, params);
-    const body = JSON.stringify(data);
     writeHead(res, 200, {
       'Content-Type': 'application/json; charset=utf-8',
     });
-    res.end(redactSecrets(body));
+    res.end(JSON.stringify(data));
   } catch (e) {
     if (e.code === 'odii_daily_cap') {
       sendJson(res, 429, {
@@ -696,7 +728,7 @@ const server = http.createServer(async (req, res) => {
       });
       return;
     }
-    const lang = String(url.searchParams.get('lang') || 'jp').slice(0, 8);
+    const lang = normalizeOdiiLang(url.searchParams.get('lang'));
     await runCoverageSurveySSE(res, lang);
     return;
   }

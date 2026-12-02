@@ -362,7 +362,7 @@ function renderChipBar(units){
     const n=c[b]||0;
     chips.push({id:b,label:b+' '+n,zero:n===0});
   });
-  chips.push({id:'jp',label:'日本語あり '+(c['日本語あり']||0)});
+  chips.push({id:'has-ja',label:'日本語あり '+(c['日本語あり']||0)});
   PENDING_CHIPS.forEach(p=>chips.push({id:p,label:p,pending:true}));
   $('chipBar').innerHTML=chips.map(ch=>{
     const on=(!ch.pending&&window._activeFilter===ch.id)?' on':'';
@@ -375,7 +375,7 @@ function filteredUnits(){
   const all=window._displayUnits;
   const f=window._activeFilter;
   if(f==='all') return all;
-  if(f==='jp') return all.filter(u=>hasJapanese(unitPrimary(u)));
+  if(f==='has-ja') return all.filter(u=>hasJapanese(unitPrimary(u)));
   return all.filter(u=>inferBucket(unitPrimary(u))===f);
 }
 function showMoreStories(){
@@ -545,19 +545,40 @@ function countMediaFields(items){
   updateMediaSummary();
 }
 function apiErr(j,r){
-  if(r.status===429) return j.message||'요청이 많아 잠시 후 다시 시도해 주세요.';
-  if(r.status===503&&j.error==='missing_odii_key') return {demo:true,message:j.message};
-  if(!r.ok) return j.message||j.error||'요청 실패';
+  if(!r) return {kind:'network',message:'연결이 끊겼어요. 잠시 후 다시 시도해 주세요.'};
+  if(r.status===429){
+    const code=j&&j.error;
+    if(code==='odii_daily_cap'||code==='rate_limited'||code==='survey_quota'){
+      return {kind:'quota',message:j.message||'요청 한도에 도달했어요. 잠시 후 또는 내일 다시 시도해 주세요.'};
+    }
+    return {kind:'quota',message:j.message||'요청이 많아 잠시 후 다시 시도해 주세요.'};
+  }
+  if(r.status===503&&j&&j.error==='missing_odii_key') return {kind:'demo',demo:true,message:j.message};
+  if(r.status>=500||r.status===502||r.status===504){
+    return {kind:'server',message:(j&&j.message)||'서버 또는 오디 API 응답에 문제가 있어요.'};
+  }
+  if(!r.ok) return {kind:'server',message:(j&&j.message)||(j&&j.error)||'요청을 처리하지 못했어요.'};
+  if(j==null) return {kind:'server',message:'서버 응답을 해석하지 못했어요.'};
   const h=j.response&&j.response.header;
-  if(h&&h.resultCode&&h.resultCode!=='0000') return 'API 오류 '+h.resultCode+': '+(h.resultMsg||'');
+  if(h&&h.resultCode&&h.resultCode!=='0000'){
+    return {kind:'api',message:'오디 API 오류 '+h.resultCode+': '+(h.resultMsg||'')};
+  }
   return null;
 }
+function isErrObject(err){return err!=null&&typeof err==='object'&&!(err instanceof Error);}
 async function fetchOdii(path,rad,lang){
   const q=new URLSearchParams({lat:String(pos.lat),lng:String(pos.lng),radius:String(rad),lang});
-  const r=await fetch(path+'?'+q.toString());
-  const txt=await r.text();
+  let r,txt;
+  try{
+    r=await fetch(path+'?'+q.toString());
+    txt=await r.text();
+  }catch{
+    return {r:null,j:null,err:{kind:'network',message:'네트워크 연결이 불안정해요. 와이파이·데이터를 확인해 주세요.'}};
+  }
   let j;
-  try{j=JSON.parse(txt);}catch{return {r,j:null,err:'응답을 해석하지 못했어요.'};}
+  try{j=JSON.parse(txt);}catch{
+    return {r,j:null,err:{kind:'server',message:'서버 응답 형식이 올바르지 않아요.'}};
+  }
   const err=apiErr(j,r);
   return {r,j,err};
 }
@@ -573,6 +594,48 @@ function showDemo(reason){
   render(items,$('lang').value);
 }
 
+function showFetchError(err,fallback){
+  if(isErrObject(err)&&err.demo){showDemo(err.message);return true;}
+  const text=isErrObject(err)?err.message:(err||fallback||'요청을 처리하지 못했어요.');
+  msg(text,1);
+  return true;
+}
+async function applyThemeRes(themeRes){
+  let themeTotal=0;
+  window._themeImgByTid={};
+  window._themeNameByTid={};
+  if(themeRes.j&&!themeRes.err){
+    const themeItems=parseOdiiItems(themeRes.j);
+    themeTotal=parseTotalCount(themeRes.j,themeItems.length);
+    themeItems.forEach(t=>{
+      const tid=t.tid!=null?String(t.tid):'';
+      const img=normalizeMediaUrl(t.imageUrl);
+      const nm=String(t.title||t.audioTitle||'').trim();
+      if(tid&&img) window._themeImgByTid[tid]=img;
+      if(tid&&nm) window._themeNameByTid[tid]=nm;
+    });
+  }
+  return themeTotal;
+}
+function showEmptyStories(lang,rad,storyTotal,themeTotal,nearestKm){
+  const compare='<div class="diag-compare">관광지 '+themeTotal+'곳 / 이야기 '+storyTotal+'개</div>';
+  const summary=nearestKm!=null
+    ?'가장 가까운 이야기는 '+nearestKm.toFixed(1)+' km 떨어져 있어요.'
+    :'이 반경에는 이야기가 없고, 더 넓게 찾아도 가까운 이야기를 확인하지 못했어요.';
+  $('status').innerHTML='';
+  setDiag(compare+esc(summary));
+  const curRad=Number(rad);
+  let emptyHtml=lang!=='ko'
+    ?'<div class="msg">이 언어로는 이 반경에 이야기가 없어요.</div>'
+    :'<div class="msg">이 반경에는 이야기가 없어요.</div>';
+  if(lang!=='ko'){
+    emptyHtml+='<button type="button" class="sec expand-rad" onclick="searchInKorean()">한국어로 볼까요?</button> ';
+  }
+  if(curRad<3000){
+    emptyHtml+='<button type="button" class="sec expand-rad" onclick="expandSearch3km()">반경을 3km로 넓혀 볼까요?</button>';
+  }
+  $('list').innerHTML=emptyHtml;
+}
 async function search(){
   if(!pos){msg('먼저 위치를 설정해주세요.',1);return;}
   const lang=$('lang').value,rad=$('rad').value;
@@ -580,69 +643,45 @@ async function search(){
   $('diag').innerHTML='';$('list').innerHTML='';$('chipWrap').style.display='none';
   $('btnMore').style.display='none';
   window._activeFilter='all';window._showCount=5;
-  try{
-    const [storyRes,themeRes]=await Promise.all([
-      fetchOdii('/api/stories',rad,lang),
-      fetchOdii('/api/themes',rad,lang),
-    ]);
-  if(storyRes.err&&storyRes.err.demo){showDemo(storyRes.err.message);return;}
-  if(storyRes.err){msg(storyRes.err,1);return;}
-  if(storyRes.j==null){msg(storyRes.err||'이야기 API 오류',1);return;}
-    let storyItems=attachDist(parseOdiiItems(storyRes.j));
-    const storyTotal=parseTotalCount(storyRes.j,storyItems.length);
-    let themeItems=[];
-    let themeTotal=0;
-    window._themeImgByTid={};
-    window._themeNameByTid={};
-    if(themeRes.j&&!themeRes.err){
-      themeItems=parseOdiiItems(themeRes.j);
-      themeTotal=parseTotalCount(themeRes.j,themeItems.length);
-      themeItems.forEach(t=>{
-        const tid=t.tid!=null?String(t.tid):'';
-        const img=normalizeMediaUrl(t.imageUrl);
-        const nm=String(t.title||t.audioTitle||'').trim();
-        if(tid&&img) window._themeImgByTid[tid]=img;
-        if(tid&&nm) window._themeNameByTid[tid]=nm;
-      });
-    }else if(themeRes.err&&themeRes.err!=='demo'){
-      themeTotal=themeItems.length;
-    }
+  const storyRes=await fetchOdii('/api/stories',rad,lang);
+  if(storyRes.err&&showFetchError(storyRes.err)) return;
+  if(storyRes.j==null){showFetchError(storyRes.err,'이야기 API 오류');return;}
+  const themeRes=await fetchOdii('/api/themes',rad,lang);
+  let storyItems=attachDist(parseOdiiItems(storyRes.j));
+  const storyTotal=parseTotalCount(storyRes.j,storyItems.length);
+  const themeTotal=await applyThemeRes(themeRes);
 
-    let nearestKm=null;
-    if(storyItems.length){
-      nearestKm=storyItems[0]._d/1000;
-    }else{
-      const wide=await fetchOdii('/api/stories','100000',lang);
-      if(!wide.err&&wide.j){
-        const far=attachDist(parseOdiiItems(wide.j));
-        if(far.length) nearestKm=far[0]._d/1000;
-      }
+  let nearestKm=null;
+  if(storyItems.length){
+    nearestKm=storyItems[0]._d/1000;
+  }else{
+    const wide=await fetchOdii('/api/stories','100000',lang);
+    if(!wide.err&&wide.j){
+      const far=attachDist(parseOdiiItems(wide.j));
+      if(far.length) nearestKm=far[0]._d/1000;
     }
-
-    const compare='<div class="diag-compare">관광지 '+themeTotal+'곳 / 이야기 '+storyTotal+'개</div>';
-    let summary;
-    if(storyItems.length){
-      summary='반경 안 이야기 '+storyItems.length+'개, 가장 가까운 이야기 '
-        +(nearestKm!=null?nearestKm.toFixed(1)+'km':'—');
-      $('status').innerHTML='';
-      setDiag(compare+summary);
-      render(storyItems,lang);
-    }else{
-      summary=nearestKm!=null
-        ?'가장 가까운 이야기는 '+nearestKm.toFixed(1)+' km 떨어져 있어요.'
-        :'이 반경에는 이야기가 없고, 더 넓게 찾아도 가까운 이야기를 확인하지 못했어요.';
-      $('status').innerHTML='';
-      setDiag(compare+esc(summary));
-      const curRad=Number(rad);
-      let emptyHtml='<div class="msg">이 반경에는 이야기가 없어요.</div>';
-      if(curRad<3000){
-        emptyHtml+='<button type="button" class="sec expand-rad" onclick="expandSearch3km()">반경을 3km로 넓혀 볼까요?</button>';
-      }
-      $('list').innerHTML=emptyHtml;
-    }
-  }catch(e){
-    msg('네트워크 오류가 났어요. 연결을 확인한 뒤 다시 시도해 주세요.',1);$('list').innerHTML='';setDiag('');
   }
+
+  const compare='<div class="diag-compare">관광지 '+themeTotal+'곳 / 이야기 '+storyTotal+'개</div>';
+  if(!storyItems.length){
+    showEmptyStories(lang,rad,storyTotal,themeTotal,nearestKm);
+    return;
+  }
+  const summary='반경 안 이야기 '+storyItems.length+'개, 가장 가까운 이야기 '
+    +(nearestKm!=null?nearestKm.toFixed(1)+'km':'—');
+  $('status').innerHTML='';
+  setDiag(compare+summary);
+  try{
+    render(storyItems,lang);
+  }catch(e){
+    console.error(e);
+    msg('결과를 화면에 표시하는 중 문제가 생겼어요. 다른 언어나 반경으로 다시 시도해 주세요.',1);
+    $('list').innerHTML='';$('chipWrap').style.display='none';
+  }
+}
+function searchInKorean(){
+  $('lang').value='ko';
+  search();
 }
 
 function renderThumb(x,i){
