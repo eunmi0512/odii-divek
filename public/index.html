@@ -155,7 +155,11 @@ function usePreset(){const v=$('preset').value;if(!v)return;const [a,b]=v.split(
 function msg(t,err){$('status').innerHTML='<div class="msg'+(err?' err':'')+'">'+esc(t)+'</div>';}
 function dist(a,b,c,d){const R=6371000,r=Math.PI/180,dl=(c-a)*r,dn=(d-b)*r;
   const x=Math.sin(dl/2)**2+Math.cos(a*r)*Math.cos(c*r)*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(x));}
-function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function esc(s){
+  return stripLoneSurrogates(s)
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,' ')
+    .replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
 
 function fmtDist(m){
   if(!Number.isFinite(m)) return '—';
@@ -489,7 +493,14 @@ function normalizeMediaUrl(raw){
   if(!u.startsWith('https://')) return '';
   return u;
 }
-function mediaProxyUrl(u){return '/api/media?u='+encodeURIComponent(u);}
+function stripLoneSurrogates(s){
+  return String(s==null?'':s).replace(/[\uD800-\uDFFF]/g,'\uFFFD');
+}
+function safeEncodeUri(s){
+  const t=stripLoneSurrogates(s);
+  try{return encodeURIComponent(t);}catch{return encodeURIComponent(t.replace(/[^\x00-\x7F]/g,''));}
+}
+function mediaProxyUrl(u){return '/api/media?u='+safeEncodeUri(u);}
 function mediaHost(u){try{return new URL(u).hostname;}catch{return '';}}
 
 function markImgOk(i){
@@ -768,10 +779,12 @@ function renderList(){
   $('btnMore').style.display=units.length>window._showCount?'block':'none';
   let html='';
   shown.forEach((u,si)=>{
+    try{
     const id=(u.kind==='place'?'place-':u.kind==='group'?'grp-':'item-')+window._activeFilter+'-'+si;
     const open=window._expandedId===id;
     if(u.kind==='place'){
-      const x=u.items[0];
+      const x=u.items&&u.items[0];
+      if(!x) return;
       const d=fmtDist(x._d);
       const cat=inferBucket(x);
       html+='<div class="item-row group-row'+(open?' open':'')+'" onclick="toggleItemDetail(\''+id+'\')">'
@@ -793,7 +806,8 @@ function renderList(){
       return;
     }
     if(u.kind==='group'){
-      const x=u.items[0];
+      const x=u.items&&u.items[0];
+      if(!x) return;
       const d=fmtDist(x._d);
       const cat=inferBucket(x);
       html+='<div class="item-row group-row'+(open?' open':'')+'" onclick="toggleItemDetail(\''+id+'\')">'
@@ -815,6 +829,7 @@ function renderList(){
       return;
     }
     const x=u.item;
+    if(!x) return;
     const d=fmtDist(x._d);
     const mins=fmtPlayMin(x);
     const cat=inferBucket(x);
@@ -828,6 +843,7 @@ function renderList(){
         +'<div class="script" style="margin-top:8px;font-size:13px;line-height:1.6">'+esc(x.script)+'</div>'
         +renderAudioBlock(x,si)+'</div>';
     }
+    }catch(rowErr){console.error('list row',si,rowErr);}
   });
   $('list').innerHTML=html;
   window._items=window._shownItems;
