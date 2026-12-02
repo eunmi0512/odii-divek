@@ -115,6 +115,74 @@ function validateCoords(lat, lng) {
   return { lat: la, lng: ln };
 }
 
+const MEDIA_MAX_BYTES = 12 * 1024 * 1024;
+const MEDIA_TIMEOUT_MS = 30000;
+
+function isAllowedMediaUrl(href) {
+  let u;
+  try {
+    u = new URL(href);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  const h = u.hostname.toLowerCase();
+  if (
+    h === 'localhost' ||
+    h === '127.0.0.1' ||
+    h.endsWith('.local') ||
+    h.startsWith('10.') ||
+    h.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+  ) {
+    return false;
+  }
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return false;
+  return (
+    /\.(go\.kr|or\.kr)$/.test(h) ||
+    h.includes('odii') ||
+    h.includes('visitkorea') ||
+    h.includes('knto') ||
+    h.includes('.kt') ||
+    h.includes('sfj')
+  );
+}
+
+function normalizeMediaTarget(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (s.startsWith('http://')) return 'https://' + s.slice(7);
+  if (s.startsWith('https://')) return s;
+  return null;
+}
+
+async function fetchMediaBuffer(targetUrl) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), MEDIA_TIMEOUT_MS);
+  try {
+    const res = await fetch(targetUrl, {
+      signal: ac.signal,
+      redirect: 'follow',
+      headers: { Accept: '*/*' },
+    });
+    if (!res.ok) {
+      const err = new Error('upstream_bad_status');
+      err.code = 'upstream_bad_status';
+      throw err;
+    }
+    const ct = res.headers.get('content-type') || 'application/octet-stream';
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > MEDIA_MAX_BYTES) {
+      const err = new Error('too_large');
+      err.code = 'too_large';
+      throw err;
+    }
+    return { ct, buf };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function proxyLocationList(baseUrl, params) {
   const key = process.env.ODII_KEY;
   if (!key || !String(key).trim()) {
@@ -154,24 +222,53 @@ async function proxyLocationList(baseUrl, params) {
       signal: ac.signal,
       headers: { Accept: 'application/json' },
     });
+    const raw = await response.text();
+    const safeText = redactSecrets(raw);
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      const err = new Error('upstream_not_json');
+      err.code = 'upstream_not_json';
+      err.safePreview = safeText.slice(0, 400);
+      throw err;
+    }
+    return parsed;
   } finally {
     clearTimeout(timer);
   }
+}
 
-  const raw = await response.text();
-  const safeText = redactSecrets(raw);
-
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    const err = new Error('upstream_not_json');
-    err.code = 'upstream_not_json';
-    err.safePreview = safeText.slice(0, 400);
-    throw err;
+async function handleMediaProxy(req, res, targetParam) {
+  const target = normalizeMediaTarget(targetParam);
+  if (!target || !isAllowedMediaUrl(target)) {
+    sendJson(res, 400, {
+      error: 'invalid_media_url',
+      message: '허용되지 않은 미디어 주소입니다.',
+    });
+    return;
   }
-
-  return parsed;
+  try {
+    const { ct, buf } = await fetchMediaBuffer(target);
+    res.writeHead(200, {
+      'Content-Type': ct.split(';')[0].trim(),
+      'Cache-Control': 'public, max-age=3600',
+    });
+    res.end(buf);
+  } catch (e) {
+    if (e.name === 'AbortError') {
+      sendJson(res, 504, { error: 'timeout', message: '미디어 응답 시간 초과' });
+      return;
+    }
+    if (e.code === 'too_large') {
+      sendJson(res, 413, { error: 'too_large', message: '미디어 용량 제한 초과' });
+      return;
+    }
+    sendJson(res, 502, {
+      error: 'media_fetch_failed',
+      message: '미디어를 가져오지 못했습니다.',
+    });
+  }
 }
 
 async function handleOdiiProxy(req, res, baseUrl, params) {
@@ -242,6 +339,20 @@ function serveStatic(req, res, pathname) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
+
+  if (req.method === 'GET' && url.pathname === '/api/media') {
+    const ip = clientIp(req);
+    if (!consumeRateLimit(ip)) {
+      sendJson(res, 429, {
+        error: 'rate_limited',
+        message:
+          '요청이 많아 잠시 멈췄어요. 잠시 후 다시 시도해 주세요. (IP당 시간·일일 호출 제한)',
+      });
+      return;
+    }
+    await handleMediaProxy(req, res, url.searchParams.get('u'));
+    return;
+  }
 
   if (
     req.method === 'GET' &&

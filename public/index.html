@@ -19,7 +19,14 @@ button.sec{background:#e8e8f5;color:#3a3aa0}
 button.sm{padding:6px 10px;font-size:12px}
 .card{background:#fff;border-radius:14px;overflow:hidden;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
 .card img{width:100%;height:170px;object-fit:cover;display:block;background:#e5e5ec}
-.noimg{height:110px;display:flex;align-items:center;justify-content:center;background:#e5e5ec;color:#999;font-size:13px}
+.noimg{height:110px;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#e5e5ec;color:#999;font-size:13px;gap:4px;padding:8px;text-align:center}
+.noimg .host{font-size:10px;color:#aaa;word-break:break-all}
+.img-slot{position:relative;min-height:110px;background:#e5e5ec}
+.img-slot img{width:100%;height:170px;object-fit:cover;display:block}
+.img-fail{display:none;flex-direction:column;align-items:center;justify-content:center;height:110px;color:#999;font-size:13px;gap:4px}
+.img-fail.show{display:flex}
+.med-summary{font-size:12px;color:#555;margin-top:8px;padding-top:8px;border-top:1px solid #ececf2}
+.aud-err{font-size:12px;color:#a02020;margin-top:6px}
 .cb{padding:12px}
 .t{font-weight:700;font-size:16px}
 .d{font-size:12px;color:#5b5bd6;margin:2px 0 6px}
@@ -126,8 +133,83 @@ function attachDist(items){
   items.sort((a,b)=>a._d-b._d);
   return items;
 }
+let mediaStats={cards:0,imgHas:0,imgOk:0,audHas:0,audOk:0};
+window._imgState={};
+window._audState={};
+
+function resetMediaStats(cardCount){
+  mediaStats={cards:cardCount,imgHas:0,imgOk:0,audHas:0,audOk:0};
+  window._imgState={};
+  window._audState={};
+}
+function updateMediaSummary(){
+  const el=$('medSummary');
+  if(!el) return;
+  el.textContent='카드 '+mediaStats.cards+'개 중 사진 주소 있는 것 '+mediaStats.imgHas+'개 · 실제 표시된 것 '
+    +mediaStats.imgOk+'개 · 음성 주소 있는 것 '+mediaStats.audHas+'개 · 재생 가능한 것 '+mediaStats.audOk+'개';
+}
 function setDiag(html){
-  $('diag').innerHTML=html?'<div class="diag">'+html+'</div>':'';
+  $('diag').innerHTML=html?'<div class="diag">'+html+'<div id="medSummary" class="med-summary"></div></div>':'';
+  updateMediaSummary();
+}
+function normalizeMediaUrl(raw){
+  if(!raw||!String(raw).trim()) return '';
+  let u=String(raw).trim();
+  if(u.startsWith('http://')) u='https://'+u.slice(7);
+  if(!u.startsWith('https://')) return '';
+  return u;
+}
+function mediaProxyUrl(u){return '/api/media?u='+encodeURIComponent(u);}
+function mediaHost(u){try{return new URL(u).hostname;}catch{return '';}}
+
+function markImgOk(i){
+  if(window._imgState[i]?.ok) return;
+  window._imgState[i]={ok:true};
+  mediaStats.imgOk++;
+  updateMediaSummary();
+}
+function onImgErr(img,i){
+  const st=window._imgState[i]||{};
+  const proxy=img.getAttribute('data-proxy');
+  if(!st.proxyTried&&proxy){
+    st.proxyTried=true;
+    window._imgState[i]=st;
+    img.src=proxy;
+    return;
+  }
+  img.style.display='none';
+  const fail=document.getElementById('imgfail-'+i);
+  if(fail) fail.classList.add('show');
+}
+function onAudReady(aud){
+  if(aud.error) return onAudErr(aud);
+  const i=aud.getAttribute('data-idx');
+  if(window._audState[i]?.ok) return;
+  window._audState[i]={ok:true};
+  mediaStats.audOk++;
+  updateMediaSummary();
+}
+function onAudErr(aud){
+  const i=aud.getAttribute('data-idx');
+  const st=window._audState[i]||{};
+  const proxy=aud.getAttribute('data-proxy');
+  if(!st.proxyTried&&proxy){
+    st.proxyTried=true;
+    window._audState[i]=st;
+    aud.src=proxy;
+    aud.load();
+    return;
+  }
+  aud.style.display='none';
+  const err=document.getElementById('auderr-'+i);
+  if(err) err.hidden=false;
+}
+function countMediaFields(items){
+  items.forEach(x=>{
+    if(normalizeMediaUrl(x.imageUrl)) mediaStats.imgHas++;
+    if(normalizeMediaUrl(x.audioUrl)) mediaStats.audHas++;
+  });
+  updateMediaSummary();
 }
 function apiErr(j,r){
   if(r.status===429) return j.message||'요청이 많아 잠시 후 다시 시도해 주세요.';
@@ -154,6 +236,8 @@ function showDemo(reason){
   const near=fmtDist(items[0]._d);
   setDiag('<div class="diag-compare">관광지 —곳 / 이야기 '+items.length+'개</div>'
     +'반경 안 이야기 '+items.length+'개 (전체 '+items.length+'), 가장 가까운 이야기 '+near);
+  resetMediaStats(items.length);
+  countMediaFields(items);
   render(items,$('lang').value);
 }
 
@@ -199,6 +283,8 @@ async function search(){
         +(nearestKm!=null?nearestKm.toFixed(1)+'km':'—');
       $('status').innerHTML='';
       setDiag(compare+summary);
+      resetMediaStats(storyItems.length);
+      countMediaFields(storyItems);
       render(storyItems,lang);
     }else{
       summary=nearestKm!=null
@@ -213,14 +299,38 @@ async function search(){
   }
 }
 
+function renderImageBlock(x,i){
+  const direct=normalizeMediaUrl(x.imageUrl);
+  if(!direct){
+    return '<div class="noimg">이미지 주소 없음</div>';
+  }
+  const proxy=mediaProxyUrl(direct);
+  const host=esc(mediaHost(direct));
+  return '<div class="img-slot"><img id="img-'+i+'" data-direct="'+esc(direct)+'" data-proxy="'+esc(proxy)+'" src="'+esc(direct)+'" loading="lazy" alt="" '
+    +'onload="markImgOk('+i+')" onerror="onImgErr(this,'+i+')">'
+    +'<div class="img-fail noimg" id="imgfail-'+i+'"><span>이미지 불러오기 실패</span><span class="host">'+host+'</span></div></div>';
+}
+function renderAudioBlock(x,i){
+  const direct=normalizeMediaUrl(x.audioUrl);
+  if(!direct){
+    return '<div style="margin-top:8px"><span class="tag">음원 주소 없음</span>'
+      +'<button type="button" class="sm sec" onclick="speak('+i+')">▶ 대본 음성으로 듣기(TTS)</button> '
+      +'<button type="button" class="sm sec" onclick="speechSynthesis.cancel()">■</button></div>';
+  }
+  const proxy=mediaProxyUrl(direct);
+  return '<div class="audiobox" style="margin-top:8px">'
+    +'<audio id="aud-'+i+'" data-idx="'+i+'" data-direct="'+esc(direct)+'" data-proxy="'+esc(proxy)+'" controls preload="metadata" src="'+esc(direct)+'" '
+    +'onloadedmetadata="onAudReady(this)" oncanplay="onAudReady(this)" onerror="onAudErr(this)"></audio>'
+    +'<div class="aud-err" id="auderr-'+i+'" hidden>음성을 불러오지 못했어요</div></div>';
+}
+
 function render(items,lang){
   $('list').innerHTML=items.map((x,i)=>{
     const d=fmtDist(x._d);
     const cat=themeCategoryOf(x);
     const catLine=cat?'<div class="cat">'+esc(cat)+'</div>':'';
-    const img=x.imageUrl?'<img src="'+esc(x.imageUrl)+'" loading="lazy" onerror="this.outerHTML=\'<div class=noimg>이미지 없음</div>\'">':'<div class="noimg">이미지 없음</div>';
-    const au=x.audioUrl?'<audio controls preload="none" src="'+esc(x.audioUrl)+'"></audio>'
-      :'<div style="margin-top:8px"><span class="tag">음원 없음</span><button type="button" class="sm sec" onclick="speak('+i+')">▶ 대본 음성으로 듣기(TTS)</button> <button type="button" class="sm sec" onclick="speechSynthesis.cancel()">■</button></div>';
+    const img=renderImageBlock(x,i);
+    const au=renderAudioBlock(x,i);
     return '<div class="card">'+img+'<div class="cb"><div class="t">'+esc(x.title)+'</div>'
       +'<div class="d">📍 '+d+' · '+esc(x.audioTitle||'')+(x.playTime?' · '+Math.round(x.playTime/60*10)/10+'분':'')+'</div>'
       +catLine
