@@ -20,6 +20,36 @@ const RATE_LIMIT_PER_DAY = Math.max(
   1,
   Number(process.env.RATE_LIMIT_PER_DAY) || 80
 );
+const SURVEY_GAP_MS = 1000;
+const SURVEY_MAX_RUNS_PER_DAY = 2;
+const ODII_DAILY_SOFT_CAP = 980;
+
+const COVERAGE_SPOTS = [
+  { name: '서울 경복궁', lat: 37.5796, lng: 126.977 },
+  { name: '서울 북촌한옥마을', lat: 37.5826, lng: 126.9835 },
+  { name: '서울 인사동', lat: 37.5744, lng: 126.9856 },
+  { name: '서울 명동', lat: 37.5636, lng: 126.9822 },
+  { name: '서울 남산서울타워', lat: 37.5512, lng: 126.9882 },
+  { name: '서울 광장시장', lat: 37.5701, lng: 126.9996 },
+  { name: '서울 동대문디자인플라자', lat: 37.5672, lng: 127.0094 },
+  { name: '서울 홍대', lat: 37.5563, lng: 126.9236 },
+  { name: '서울 이태원', lat: 37.5345, lng: 126.9946 },
+  { name: '서울 성수동', lat: 37.5446, lng: 127.0557 },
+  { name: '서울 강남역', lat: 37.4979, lng: 127.0276 },
+  { name: '서울 롯데월드타워', lat: 37.5126, lng: 127.1028 },
+  { name: '서울 여의도 한강공원', lat: 37.5284, lng: 126.9326 },
+  { name: '수원 화성행궁', lat: 37.2819, lng: 127.0141 },
+  { name: '전주 한옥마을', lat: 35.815, lng: 127.153 },
+  { name: '경주 불국사', lat: 35.7899, lng: 129.332 },
+  { name: '경주 황리단길', lat: 35.8387, lng: 129.21 },
+  { name: '부산 해운대', lat: 35.1587, lng: 129.1604 },
+  { name: '부산 감천문화마을', lat: 35.0975, lng: 129.0106 },
+  { name: '제주 성산일출봉', lat: 33.458, lng: 126.9425 },
+];
+
+/** @type {Map<string, { dayKey: string, runs: number }>} */
+const surveyRunsByIp = new Map();
+let odiiCallsToday = { dayKey: '', count: 0 };
 
 /** @type {Map<string, { hourKey: number, hourCount: number, dayKey: string, dayCount: number }>} */
 const rateByIp = new Map();
@@ -54,6 +84,200 @@ function rateLimitState(ip) {
     st.dayCount = 0;
   }
   return st;
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function trackOdiiApiCall() {
+  const dayKey = new Date().toISOString().slice(0, 10);
+  if (odiiCallsToday.dayKey !== dayKey) {
+    odiiCallsToday = { dayKey, count: 0 };
+  }
+  odiiCallsToday.count += 1;
+  return odiiCallsToday.count;
+}
+
+function odiiBudgetRemaining() {
+  const dayKey = new Date().toISOString().slice(0, 10);
+  if (odiiCallsToday.dayKey !== dayKey) return ODII_DAILY_SOFT_CAP;
+  return Math.max(0, ODII_DAILY_SOFT_CAP - odiiCallsToday.count);
+}
+
+function consumeSurveyRun(ip) {
+  const dayKey = new Date().toISOString().slice(0, 10);
+  let st = surveyRunsByIp.get(ip);
+  if (!st || st.dayKey !== dayKey) {
+    st = { dayKey, runs: 0 };
+  }
+  if (st.runs >= SURVEY_MAX_RUNS_PER_DAY) return false;
+  st.runs += 1;
+  surveyRunsByIp.set(ip, st);
+  return true;
+}
+
+function haversineM(lat1, lng1, lat2, lng2) {
+  const R = 6371000;
+  const r = Math.PI / 180;
+  const la1 = lat1 * r;
+  const la2 = lat2 * r;
+  const dl = (lat2 - lat1) * r;
+  const dn = (lng2 - lng1) * r;
+  const x =
+    Math.sin(dl / 2) ** 2 +
+    Math.cos(la1) * Math.cos(la2) * Math.sin(dn / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+
+function extractOdiiItems(parsed) {
+  const it = parsed?.response?.body?.items;
+  const raw = it?.item != null ? it.item : [];
+  if (!raw) return [];
+  return Array.isArray(raw) ? raw.filter(Boolean) : [raw];
+}
+
+function odiiItemCount(parsed, items) {
+  const b = parsed?.response?.body;
+  const n = b?.totalCount != null ? Number(b.totalCount) : NaN;
+  if (Number.isFinite(n) && n >= 0) return n;
+  return items.length;
+}
+
+function nearestKmFromItems(spot, items) {
+  if (!items.length) return null;
+  let min = Infinity;
+  for (const x of items) {
+    const my = Number(x.mapY);
+    const mx = Number(x.mapX);
+    if (!Number.isFinite(my) || !Number.isFinite(mx)) continue;
+    const d = haversineM(spot.lat, spot.lng, my, mx);
+    if (d < min) min = d;
+  }
+  return min === Infinity ? null : Math.round((min / 1000) * 10) / 10;
+}
+
+function mediaUrlPresent(v) {
+  return !!(v && String(v).trim());
+}
+
+async function fetchStoriesForSpot(spot, radius, lang) {
+  const data = await proxyLocationList(ODII_STORY_BASE, {
+    lat: spot.lat,
+    lng: spot.lng,
+    radius,
+    lang,
+  });
+  const h = data?.response?.header;
+  if (h?.resultCode && h.resultCode !== '0000') {
+    const err = new Error('odii_error');
+    err.code = 'odii_error';
+    err.resultCode = h.resultCode;
+    err.resultMsg = h.resultMsg;
+    throw err;
+  }
+  const items = extractOdiiItems(data);
+  return { data, items, count: odiiItemCount(data, items) };
+}
+
+async function surveyOneSpot(spot, lang, odiiCallsRef) {
+  const row = {
+    name: spot.name,
+    stories1km: 0,
+    stories3km: 0,
+    withImage: 0,
+    withAudio: 0,
+    jpStories: 0,
+    nearestKm: null,
+  };
+  let items3 = [];
+  for (const rad of ['1000', '3000']) {
+    if (odiiCallsRef.count > 0) await sleep(SURVEY_GAP_MS);
+    const { items, count } = await fetchStoriesForSpot(spot, rad, lang);
+    odiiCallsRef.count += 1;
+    if (rad === '1000') row.stories1km = count;
+    else {
+      row.stories3km = count;
+      items3 = items;
+    }
+  }
+  row.withImage = items3.filter((x) => mediaUrlPresent(x.imageUrl)).length;
+  row.withAudio = items3.filter((x) => mediaUrlPresent(x.audioUrl)).length;
+  row.jpStories = lang === 'jp' ? row.stories3km : 0;
+  row.nearestKm = nearestKmFromItems(spot, items3);
+  if (row.nearestKm == null && row.stories1km === 0 && row.stories3km === 0) {
+    if (odiiBudgetRemaining() > 5) {
+      await sleep(SURVEY_GAP_MS);
+      const { items } = await fetchStoriesForSpot(spot, '100000', lang);
+      odiiCallsRef.count += 1;
+      row.nearestKm = nearestKmFromItems(spot, items);
+    }
+  }
+  return row;
+}
+
+async function runCoverageSurveySSE(res, lang) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive',
+  });
+  const odiiCallsRef = { count: 0 };
+  const estCalls = COVERAGE_SPOTS.length * 2;
+  res.write(
+    `event: init\ndata: ${JSON.stringify({
+      spots: COVERAGE_SPOTS.length,
+      estimatedCalls: estCalls,
+      odiiCallsToday: odiiCallsToday.count,
+      budgetRemaining: odiiBudgetRemaining(),
+    })}\n\n`
+  );
+  try {
+    for (const spot of COVERAGE_SPOTS) {
+      if (odiiBudgetRemaining() < 2) {
+        res.write(
+          `event: survey_error\ndata: ${JSON.stringify({
+            message:
+              '오늘 API 호출 한도에 가까워 조사를 중단했습니다.',
+            odiiCalls: odiiCallsRef.count,
+            odiiCallsToday: odiiCallsToday.count,
+          })}\n\n`
+        );
+        break;
+      }
+      const row = await surveyOneSpot(spot, lang, odiiCallsRef);
+      res.write(
+        `event: row\ndata: ${JSON.stringify({
+          row,
+          odiiCalls: odiiCallsRef.count,
+          odiiCallsToday: odiiCallsToday.count,
+        })}\n\n`
+      );
+    }
+    res.write(
+      `event: done\ndata: ${JSON.stringify({
+        odiiCalls: odiiCallsRef.count,
+        odiiCallsToday: odiiCallsToday.count,
+        budgetRemaining: odiiBudgetRemaining(),
+      })}\n\n`
+    );
+  } catch (e) {
+    if (e.code === 'missing_key') {
+      res.write(
+        `event: survey_error\ndata: ${JSON.stringify({
+          error: 'missing_odii_key',
+          message: KEY_HINT,
+        })}\n\n`
+      );
+    } else {
+      res.write(
+        `event: survey_error\ndata: ${JSON.stringify({
+          message: '조사 중 오류가 발생했습니다.',
+        })}\n\n`
+      );
+    }
+  }
+  res.end();
 }
 
 function consumeRateLimit(ip) {
@@ -214,6 +438,8 @@ async function proxyLocationList(baseUrl, params) {
   upstream.searchParams.set('numOfRows', String(rows));
   upstream.searchParams.set('pageNo', '1');
 
+  trackOdiiApiCall();
+
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 25000);
   let response;
@@ -351,6 +577,32 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     await handleMediaProxy(req, res, url.searchParams.get('u'));
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/coverage-survey') {
+    const ip = clientIp(req);
+    if (!consumeSurveyRun(ip)) {
+      sendJson(res, 429, {
+        error: 'survey_quota',
+        message:
+          '전체 조사는 하루에 ' +
+          SURVEY_MAX_RUNS_PER_DAY +
+          '번까지 할 수 있어요. 내일 다시 시도해 주세요.',
+      });
+      return;
+    }
+  if (odiiBudgetRemaining() < 45) {
+      sendJson(res, 429, {
+        error: 'odii_daily_cap',
+        message:
+          '오늘 오디 API 호출이 한도에 가까워 전체 조사를 시작할 수 없어요.',
+        odiiCallsToday: odiiCallsToday.count,
+      });
+      return;
+    }
+    const lang = String(url.searchParams.get('lang') || 'jp').slice(0, 8);
+    await runCoverageSurveySSE(res, lang);
     return;
   }
 

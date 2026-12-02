@@ -41,6 +41,11 @@ audio{width:100%;margin-top:8px}
 .diag{font-size:13px;background:#fff;padding:10px 12px;border-radius:12px;margin-bottom:12px;border:1px solid #e2e2ec;line-height:1.55}
 .diag-compare{font-weight:600;color:#3a3a8a;margin-bottom:4px}
 .cat{font-size:11px;color:#666;margin-top:4px}
+.survey-box{margin-top:8px}
+.survey-table{width:100%;font-size:10px;border-collapse:collapse;margin-top:8px}
+.survey-table th,.survey-table td{border:1px solid #ddd;padding:4px 3px;text-align:center;vertical-align:middle}
+.survey-table th{background:#f0f0f8;font-weight:600}
+.survey-status{font-size:12px;color:#555;margin:8px 0;line-height:1.5}
 </style>
 </head>
 <body>
@@ -87,6 +92,13 @@ audio{width:100%;margin-top:8px}
     <div class="sub" id="pos" style="margin:8px 0 0">위치 미설정</div>
     <div class="row" style="margin-top:10px">
       <button type="button" onclick="search()">주변 이야기 찾기</button>
+    </div>
+    <div class="survey-box">
+      <label>20곳 커버리지 조사 (일본어·서버에서 1초 간격)</label>
+      <button type="button" class="sec" id="btnSurvey" onclick="runCoverageSurvey()">전체 조사</button>
+      <div id="surveyStatus" class="survey-status"></div>
+      <a href="#" id="copySurvey" style="display:none;font-size:12px" onclick="copySurveyTable();return false">표 복사하기</a>
+      <div id="surveyTableWrap"></div>
     </div>
   </div>
 
@@ -291,7 +303,7 @@ async function search(){
     const compare='<div class="diag-compare">관광지 '+themeTotal+'곳 / 이야기 '+storyTotal+'개</div>';
     let summary;
     if(storyItems.length){
-      summary='반경 안 이야기 '+storyItems.length+'개 (전체 '+storyTotal+'), 가장 가까운 이야기 '
+      summary='반경 안 이야기 '+storyItems.length+'개, 가장 가까운 이야기 '
         +(nearestKm!=null?nearestKm.toFixed(1)+'km':'—');
       $('status').innerHTML='';
       setDiag(compare+summary);
@@ -300,8 +312,8 @@ async function search(){
       render(storyItems,lang);
     }else{
       summary=nearestKm!=null
-        ?'이 반경에는 없어요. 가장 가까운 이야기는 '+nearestKm.toFixed(1)+' km 떨어져 있어요.'
-        :'이 반경에는 없어요. 더 넓은 범위에서도 가까운 이야기를 찾지 못했어요.';
+        ?'가장 가까운 이야기는 '+nearestKm.toFixed(1)+' km 떨어져 있어요.'
+        :'이 반경에는 이야기가 없고, 더 넓게 찾아도 가까운 이야기를 확인하지 못했어요.';
       $('status').innerHTML='';
       setDiag(compare+esc(summary));
       $('list').innerHTML='';
@@ -357,6 +369,80 @@ function speak(i){
   const u=new SpeechSynthesisUtterance(window._items[i].script||'');
   u.lang=TTS_LANG[window._lang]||'ja-JP';speechSynthesis.speak(u);
 }
+
+let surveyRows=[];
+let surveyTsv='';
+
+function surveyTableHead(){
+  return '<thead><tr><th>장소</th><th>1km 이야기</th><th>3km 이야기</th><th>사진 주소</th><th>음성 주소</th><th>일본어</th><th>가장 가까운(km)</th></tr></thead>';
+}
+function renderSurveyTable(){
+  const body=surveyRows.map(r=>'<tr><td>'+esc(r.name)+'</td><td>'+r.stories1km+'</td><td>'+r.stories3km+'</td><td>'
+    +r.withImage+'</td><td>'+r.withAudio+'</td><td>'+r.jpStories+'</td><td>'+(r.nearestKm!=null?r.nearestKm:'—')+'</td></tr>').join('');
+  $('surveyTableWrap').innerHTML='<table class="survey-table">'+surveyTableHead()+'<tbody>'+body+'</tbody></table>';
+  surveyTsv=['장소\t1km 이야기\t3km 이야기\t사진 주소\t음성 주소\t일본어 이야기\t가장 가까운 km']
+    .concat(surveyRows.map(r=>[r.name,r.stories1km,r.stories3km,r.withImage,r.withAudio,r.jpStories,r.nearestKm??''].join('\t'))).join('\n');
+  $('copySurvey').style.display=surveyRows.length?'inline':'none';
+}
+function copySurveyTable(){
+  if(!surveyTsv) return;
+  navigator.clipboard.writeText(surveyTsv).then(()=>{
+    $('surveyStatus').textContent=($('surveyStatus').textContent||'')+' · 표가 클립보드에 복사되었어요.';
+  }).catch(()=>{
+    window.prompt('아래를 복사하세요',surveyTsv);
+  });
+}
+async function runCoverageSurvey(){
+  if(window._surveyRunning) return;
+  const btn=$('btnSurvey');
+  window._surveyRunning=true;
+  if(btn) btn.disabled=true;
+  surveyRows=[];
+  $('surveyTableWrap').innerHTML='';
+  $('copySurvey').style.display='none';
+  $('surveyStatus').textContent='전체 조사 준비 중…';
+  try{
+    const es=new EventSource('/api/coverage-survey?lang=jp');
+    es.addEventListener('init',e=>{
+      const d=JSON.parse(e.data);
+      $('surveyStatus').textContent='총 '+d.spots+'곳 · 예상 호출 약 '+d.estimatedCalls+'회 · 오늘 누적(서버) '+d.odiiCallsToday+'회 · 남은 여유 약 '+d.budgetRemaining+'회';
+    });
+    es.addEventListener('row',e=>{
+      const d=JSON.parse(e.data);
+      surveyRows.push(d.row);
+      renderSurveyTable();
+      $('surveyStatus').textContent='진행 중… '+surveyRows.length+'/'+COVERAGE_SPOT_COUNT+'곳 완료 · 이번 조사 API 호출 '+d.odiiCalls+'회 · 오늘 서버 누적 '+d.odiiCallsToday+'회';
+    });
+    es.addEventListener('done',e=>{
+      const d=JSON.parse(e.data);
+      $('surveyStatus').textContent='완료 · 이번 조사 API 호출 '+d.odiiCalls+'회 · 오늘 서버 누적 '+d.odiiCallsToday+'회 · 남은 여유 약 '+d.budgetRemaining+'회';
+      es.close();
+      window._surveyRunning=false;
+      if(btn) btn.disabled=false;
+    });
+    es.addEventListener('survey_error',e=>{
+      let msg='조사가 중단되었어요.';
+      try{msg=JSON.parse(e.data).message||msg;}catch(_){}
+      $('surveyStatus').textContent=msg;
+      es.close();
+      window._surveyRunning=false;
+      if(btn) btn.disabled=false;
+      if(surveyRows.length) renderSurveyTable();
+    });
+    es.onerror=()=>{
+      if(es.readyState===EventSource.CLOSED) return;
+      $('surveyStatus').textContent='연결이 끊어졌어요. 잠시 후 다시 시도해 주세요.';
+      es.close();
+      window._surveyRunning=false;
+      if(btn) btn.disabled=false;
+    };
+  }catch(err){
+    $('surveyStatus').textContent='전체 조사를 시작하지 못했어요.';
+    window._surveyRunning=false;
+    if(btn) btn.disabled=false;
+  }
+}
+const COVERAGE_SPOT_COUNT=20;
 </script>
 </body>
 </html>
