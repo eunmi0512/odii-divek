@@ -216,9 +216,11 @@ function inferBucket(x){
   }
   return mapCategoryFromText(textBlobForCategory(x))||'기타';
 }
-function normalizeTitleKey(t){
-  return String(t||'').replace(/\([^)]*\)/g,'').replace(/（[^）]*）/g,'').replace(/\s+/g,'').toLowerCase();
+function safeFold(s){
+  const t=String(s==null?'':s).replace(/\([^)]*\)/g,'').replace(/（[^）]*）/g,'').replace(/\s+/g,'');
+  try{return t.toLowerCase();}catch{return t;}
 }
+function normalizeTitleKey(t){return safeFold(t);}
 function coordKey(x){
   const mx=Number(x.mapX),my=Number(y.mapY);
   if(!Number.isFinite(mx)||!Number.isFinite(my)) return '';
@@ -259,7 +261,8 @@ function buildDisplayUnits(items){
     const fresh=g.idxs.filter(i=>!used.has(i));
     if(fresh.length<3) continue;
     fresh.forEach(i=>used.add(i));
-    const grpItems=fresh.map(i=>items[i]).sort((a,b)=>a._d-b._d);
+    const grpItems=fresh.map(i=>items[i]).filter(x=>x&&Number.isFinite(x._d)).sort((a,b)=>a._d-b._d);
+    if(grpItems.length<3) continue;
     const label=placeLabelForGroup(g.key,grpItems);
     units.push({kind:'place',placeName:label,items:grpItems});
   }
@@ -276,7 +279,8 @@ function buildDisplayUnits(items){
       if(rUsed.has(rj)) continue;
       const b=rest[rj].x;
       const kb=normalizeTitleKey(b.title);
-      const similar=ka&&kb&&(ka===kb||ka.includes(kb)||kb.includes(ka));
+      const similar=ka&&kb&&ka.length<300&&kb.length<300
+        &&(ka===kb||ka.includes(kb)||kb.includes(ka));
       const close=Math.abs(a._d-b._d)<100;
       if(similar&&close){group.push(b);rUsed.add(rj);}
     }
@@ -286,13 +290,36 @@ function buildDisplayUnits(items){
   units.sort((a,b)=>{
     const da=unitPrimary(a)._d;
     const db=unitPrimary(b)._d;
-    return da-db;
+    return (Number.isFinite(da)?da:1e15)-(Number.isFinite(db)?db:1e15);
   });
   return units;
 }
+function ensureAllItemsInUnits(items,units){
+  const seen=new Set();
+  units.forEach(u=>{
+    if(u.kind==='single'&&u.item) seen.add(u.item);
+    else if(u.items) u.items.forEach(it=>{if(it) seen.add(it);});
+  });
+  const out=units.slice();
+  items.forEach(x=>{
+    if(x&&!seen.has(x)) out.push({kind:'single',item:x});
+  });
+  return out.length?out:items.filter(Boolean).map(x=>({kind:'single',item:x}));
+}
+function buildDisplayUnitsSafe(items){
+  const list=Array.isArray(items)?items.filter(Boolean):[];
+  if(!list.length) return [];
+  try{
+    return ensureAllItemsInUnits(list,buildDisplayUnits(list));
+  }catch(e){
+    console.error('buildDisplayUnits failed',e);
+    return list.map(x=>({kind:'single',item:x}));
+  }
+}
 function unitPrimary(u){
-  if(u.kind==='place'||u.kind==='group') return u.items[0];
-  return u.item;
+  if(!u) return {_d:Infinity};
+  if(u.kind==='place'||u.kind==='group') return (u.items&&u.items[0])||{_d:Infinity};
+  return u.item||{_d:Infinity};
 }
 function placeholderSvg(bucket){
   const pal={
@@ -683,8 +710,14 @@ async function runSearch(){
     render(storyItems,lang);
   }catch(e){
     console.error(e);
-    msg('결과를 화면에 표시하는 중 문제가 생겼어요. 다른 언어나 반경으로 다시 시도해 주세요.',1);
-    $('list').innerHTML='';$('chipWrap').style.display='none';
+    try{
+      renderSingles(storyItems,lang);
+      msg('장소 묶기를 건너뛰고 목록으로 보여드려요.',0);
+    }catch(e2){
+      console.error(e2);
+      msg('결과를 화면에 표시하는 중 문제가 생겼어요. 다른 언어나 반경으로 다시 시도해 주세요.',1);
+      $('list').innerHTML='';$('chipWrap').style.display='none';
+    }
   }
 }
 function searchInKorean(){
@@ -799,9 +832,21 @@ function renderList(){
   $('list').innerHTML=html;
   window._items=window._shownItems;
 }
+function renderSingles(items,lang){
+  window._allItems=items;
+  window._displayUnits=(items||[]).filter(Boolean).map(x=>({kind:'single',item:x}));
+  window._activeFilter='all';
+  window._showCount=5;
+  window._expandedId=null;
+  resetMediaStats(window._displayUnits.length);
+  countMediaFields(items);
+  renderChipBar(window._displayUnits);
+  renderList();
+  window._lang=lang;
+}
 function render(items,lang){
   window._allItems=items;
-  window._displayUnits=buildDisplayUnits(items);
+  window._displayUnits=buildDisplayUnitsSafe(items);
   window._activeFilter='all';
   window._showCount=5;
   window._expandedId=null;
