@@ -10,6 +10,64 @@ const ODII_BASE =
 const KEY_HINT =
   'ODII_KEY가 설정되어 있지 않습니다. Cursor 앱의 Secrets에서 ODII_KEY(공공데이터포털 인증키)를 추가한 뒤 앱을 다시 배포해 주세요.';
 
+const RATE_LIMIT_PER_HOUR = Math.max(
+  1,
+  Number(process.env.RATE_LIMIT_PER_HOUR) || 20
+);
+const RATE_LIMIT_PER_DAY = Math.max(
+  1,
+  Number(process.env.RATE_LIMIT_PER_DAY) || 80
+);
+
+/** @type {Map<string, { hourKey: number, hourCount: number, dayKey: string, dayCount: number }>} */
+const rateByIp = new Map();
+
+function clientIp(req) {
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    return xff.split(',')[0].trim();
+  }
+  if (Array.isArray(xff) && xff[0]) {
+    return String(xff[0]).trim();
+  }
+  return req.socket.remoteAddress || 'unknown';
+}
+
+function rateLimitState(ip) {
+  const now = Date.now();
+  const hourKey = Math.floor(now / 3_600_000);
+  const dayKey = new Date(now).toISOString().slice(0, 10);
+
+  let st = rateByIp.get(ip);
+  if (!st) {
+    st = { hourKey, hourCount: 0, dayKey, dayCount: 0 };
+    rateByIp.set(ip, st);
+  }
+  if (st.hourKey !== hourKey) {
+    st.hourKey = hourKey;
+    st.hourCount = 0;
+  }
+  if (st.dayKey !== dayKey) {
+    st.dayKey = dayKey;
+    st.dayCount = 0;
+  }
+  return st;
+}
+
+function consumeRateLimit(ip) {
+  const st = rateLimitState(ip);
+  if (st.hourCount >= RATE_LIMIT_PER_HOUR || st.dayCount >= RATE_LIMIT_PER_DAY) {
+    return false;
+  }
+  st.hourCount += 1;
+  st.dayCount += 1;
+  if (rateByIp.size > 20_000) {
+    const oldest = rateByIp.keys().next().value;
+    if (oldest) rateByIp.delete(oldest);
+  }
+  return true;
+}
+
 function contentType(filePath) {
   const ext = path.extname(filePath).toLowerCase();
   const map = {
@@ -137,6 +195,15 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
 
   if (req.method === 'GET' && url.pathname === '/api/stories') {
+    const ip = clientIp(req);
+    if (!consumeRateLimit(ip)) {
+      sendJson(res, 429, {
+        error: 'rate_limited',
+        message:
+          '요청이 많아 잠시 멈췄어요. 잠시 후 다시 시도해 주세요. (IP당 시간·일일 호출 제한)',
+      });
+      return;
+    }
     const params = parseQuery(url);
     try {
       const data = await proxyStories(params);

@@ -115,6 +115,9 @@ async function search(){
       showDemo(j.message);
       return;
     }
+    if(r.status===429){
+      msg(j.message||'요청이 많아 잠시 후 다시 시도해 주세요.',1);$('list').innerHTML='';return;
+    }
     if(!r.ok){
       const m=j.message||j.error||'요청 실패';
       msg(m,1);$('list').innerHTML='';return;
