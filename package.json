@@ -1,0 +1,13 @@
+{
+  "name": "divek-odii",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Dive K · Odii audio guide with server-side API proxy",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

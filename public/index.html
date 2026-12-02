@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dive K · 내 주변 오디오 가이드</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,'Noto Sans KR','Hiragino Sans',sans-serif;background:#f4f5f7;color:#222}
+.wrap{max-width:480px;margin:0 auto;padding:14px}
+h1{font-size:18px;margin:6px 0 2px}
+.sub{font-size:12px;color:#777;margin-bottom:12px}
+.box{background:#fff;border-radius:14px;padding:12px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+label{font-size:12px;color:#555;display:block;margin:8px 0 3px}
+input,select{width:100%;padding:9px;border:1px solid #ddd;border-radius:8px;font-size:14px}
+.row{display:flex;gap:8px}.row>*{flex:1}
+button{padding:10px 12px;border:0;border-radius:10px;background:#5b5bd6;color:#fff;font-size:14px;cursor:pointer}
+button.sec{background:#e8e8f5;color:#3a3aa0}
+button.sm{padding:6px 10px;font-size:12px}
+.card{background:#fff;border-radius:14px;overflow:hidden;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.card img{width:100%;height:170px;object-fit:cover;display:block;background:#e5e5ec}
+.noimg{height:110px;display:flex;align-items:center;justify-content:center;background:#e5e5ec;color:#999;font-size:13px}
+.cb{padding:12px}
+.t{font-weight:700;font-size:16px}
+.d{font-size:12px;color:#5b5bd6;margin:2px 0 6px}
+.script{font-size:13px;line-height:1.6;color:#444;white-space:pre-wrap}
+.clamp{max-height:4.8em;overflow:hidden}
+audio{width:100%;margin-top:8px}
+.msg{font-size:13px;padding:10px;border-radius:10px;background:#fff6e0;color:#7a5200;margin-bottom:12px;white-space:pre-wrap}
+.err{background:#ffe9e9;color:#a02020}
+.credit{font-size:11px;color:#888;text-align:center;margin:16px 0}
+.tag{display:inline-block;font-size:11px;background:#eef;color:#44a;border-radius:6px;padding:2px 6px;margin-right:4px}
+.info{background:#eef2ff;color:#334;padding:10px;border-radius:10px;font-size:12px;margin-bottom:12px;line-height:1.5}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🎧 내 주변 이야기 (오디오 가이드)</h1>
+  <div class="sub">한국관광공사 오디(Odii) · Dive K</div>
+
+  <div class="info">인증키는 서버에만 저장됩니다. Cursor Secrets에서 <strong>ODII_KEY</strong>를 설정하면 실제 관광 해설을 불러옵니다.</div>
+
+  <div class="box">
+    <div class="row">
+      <div><label>언어</label>
+        <select id="lang"><option value="jp">日本語 (jp)</option><option value="ko">한국어 (ko)</option><option value="en">English (en)</option><option value="cn1">中文 (cn1)</option></select></div>
+      <div><label>반경</label>
+        <select id="rad"><option value="500">500m</option><option value="1000" selected>1km</option><option value="3000">3km</option><option value="10000">10km</option></select></div>
+    </div>
+    <label>위치</label>
+    <div class="row">
+      <button type="button" onclick="useGPS()">📍 내 위치 사용</button>
+      <select id="preset" onchange="usePreset()">
+        <option value="">직접 선택(테스트용)</option>
+        <option value="35.8346,129.2190">경주 불국사</option>
+        <option value="35.8344,129.2247">경주 석굴암 방면</option>
+        <option value="37.5796,126.9770">서울 경복궁</option>
+        <option value="34.4766,126.6155">해남 대흥사</option>
+      </select>
+    </div>
+    <div class="sub" id="pos" style="margin:8px 0 0">위치 미설정</div>
+    <div class="row" style="margin-top:10px">
+      <button type="button" onclick="search()">주변 이야기 찾기</button>
+    </div>
+  </div>
+
+  <div id="status"></div>
+  <div id="list"></div>
+  <div class="credit">출처: 한국관광공사 오디(Odii) 관광지 오디오 가이드정보 (공공데이터포털)</div>
+</div>
+
+<script>
+let pos=null;
+const $=id=>document.getElementById(id);
+const TTS_LANG={jp:'ja-JP',ko:'ko-KR',en:'en-US',cn1:'zh-CN'};
+
+const DEMO=[
+ {title:'(데모) 불국사 대웅전',audioTitle:'(데모) 대웅전 이야기',script:'인증키가 연결되면 한국관광공사가 제공하는 실제 해설 대본이 여기에 표시됩니다.',playTime:60,audioUrl:'',imageUrl:'',mapX:'129.3320',mapY:'35.7900'},
+ {title:'(데모) 다보탑',audioTitle:'(데모) 다보탑 이야기',script:'오디오 파일이 없는 이야기는 브라우저 음성(TTS)으로 대본을 읽어줍니다. 아래 ▶ 버튼을 눌러보세요.',playTime:45,audioUrl:'',imageUrl:'',mapX:'129.3310',mapY:'35.7895'}
+];
+
+function setPos(lat,lng,label){pos={lat,lng};$('pos').textContent=(label||'')+' 위도 '+lat.toFixed(5)+' / 경도 '+lng.toFixed(5);}
+function useGPS(){
+  if(!navigator.geolocation){msg('이 브라우저는 위치 기능을 지원하지 않아요.',1);return;}
+  navigator.geolocation.getCurrentPosition(p=>setPos(p.coords.latitude,p.coords.longitude,'현재 위치'),
+    ()=>msg('위치를 가져오지 못했어요. 오른쪽 "직접 선택"을 쓰거나, Cursor에서 연 앱 주소(https)로 열어주세요.',1));
+}
+function usePreset(){const v=$('preset').value;if(!v)return;const [a,b]=v.split(',').map(Number);setPos(a,b,'테스트 위치');}
+function msg(t,err){$('status').innerHTML='<div class="msg'+(err?' err':'')+'">'+esc(t)+'</div>';}
+function dist(a,b,c,d){const R=6371000,r=Math.PI/180,dl=(c-a)*r,dn=(d-b)*r;
+  const x=Math.sin(dl/2)**2+Math.cos(a*r)*Math.cos(c*r)*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(x));}
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+function showDemo(reason){
+  msg(reason||'지금은 데모 모드입니다. Cursor Secrets에 ODII_KEY를 넣고 앱을 다시 배포하면 실제 데이터를 볼 수 있어요.');
+  const items=DEMO.map(x=>({...x,mapY:String(pos.lat+0.002),mapX:String(pos.lng+0.002)}));
+  items.forEach(x=>x._d=dist(pos.lat,pos.lng,+x.mapY,+x.mapX));
+  items.sort((a,b)=>a._d-b._d);
+  render(items,$('lang').value);
+}
+
+async function search(){
+  if(!pos){msg('먼저 위치를 설정해주세요.',1);return;}
+  const lang=$('lang').value,rad=$('rad').value;
+  msg('불러오는 중…');
+  const q=new URLSearchParams({lat:String(pos.lat),lng:String(pos.lng),radius:rad,lang});
+  try{
+    const r=await fetch('/api/stories?'+q.toString());
+    const txt=await r.text();
+    let j;
+    try{j=JSON.parse(txt);}catch{
+      msg('응답을 해석하지 못했어요. 잠시 후 다시 시도해 주세요.',1);$('list').innerHTML='';return;
+    }
+    if(r.status===503&&j.error==='missing_odii_key'){
+      showDemo(j.message);
+      return;
+    }
+    if(!r.ok){
+      const m=j.message||j.error||'요청 실패';
+      msg(m,1);$('list').innerHTML='';return;
+    }
+    const h=j.response&&j.response.header;
+    if(h&&h.resultCode!=='0000'){msg('API 오류 '+h.resultCode+': '+(h.resultMsg||''),1);$('list').innerHTML='';return;}
+    let it=j.response&&j.response.body&&j.response.body.items;
+    it=it&&it.item?it.item:[];
+    const items=Array.isArray(it)?it:[it];
+    if(!items.length){msg('이 반경에는 이야기가 없어요. 반경을 늘리거나 언어를 바꿔보세요.');$('list').innerHTML='';return;}
+    $('status').innerHTML='';
+    items.forEach(x=>x._d=dist(pos.lat,pos.lng,+x.mapY,+x.mapX));
+    items.sort((a,b)=>a._d-b._d);
+    render(items,lang);
+  }catch(e){
+    msg('네트워크 오류가 났어요. 연결을 확인한 뒤 다시 시도해 주세요.',1);$('list').innerHTML='';
+  }
+}
+
+function render(items,lang){
+  $('list').innerHTML=items.map((x,i)=>{
+    const d=x._d<1000?Math.round(x._d)+'m':(x._d/1000).toFixed(1)+'km';
+    const img=x.imageUrl?'<img src="'+esc(x.imageUrl)+'" loading="lazy" onerror="this.outerHTML=\'<div class=noimg>이미지 없음</div>\'">':'<div class="noimg">이미지 없음</div>';
+    const au=x.audioUrl?'<audio controls preload="none" src="'+esc(x.audioUrl)+'"></audio>'
+      :'<div style="margin-top:8px"><span class="tag">음원 없음</span><button type="button" class="sm sec" onclick="speak('+i+')">▶ 대본 음성으로 듣기(TTS)</button> <button type="button" class="sm sec" onclick="speechSynthesis.cancel()">■</button></div>';
+    return '<div class="card">'+img+'<div class="cb"><div class="t">'+esc(x.title)+'</div>'
+      +'<div class="d">📍 '+d+' · '+esc(x.audioTitle||'')+(x.playTime?' · '+Math.round(x.playTime/60*10)/10+'분':'')+'</div>'
+      +'<div class="script clamp" id="s'+i+'">'+esc(x.script)+'</div>'
+      +'<button type="button" class="sm sec" style="margin-top:6px" onclick="document.getElementById(\'s'+i+'\').classList.toggle(\'clamp\')">대본 펼치기/접기</button>'
+      +au+'</div></div>';
+  }).join('');
+  window._items=items;window._lang=lang;
+}
+function speak(i){
+  speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(window._items[i].script||'');
+  u.lang=TTS_LANG[window._lang]||'ja-JP';speechSynthesis.speak(u);
+}
+</script>
+</body>
+</html>

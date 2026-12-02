@@ -1,0 +1,198 @@
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const { URL } = require('url');
+
+const PORT = Number(process.env.PORT) || 43123;
+const PUBLIC = path.join(__dirname, 'public');
+const ODII_BASE =
+  'https://apis.data.go.kr/B551011/Odii/storyLocationBasedList';
+const KEY_HINT =
+  'ODII_KEY가 설정되어 있지 않습니다. Cursor 앱의 Secrets에서 ODII_KEY(공공데이터포털 인증키)를 추가한 뒤 앱을 다시 배포해 주세요.';
+
+function contentType(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  const map = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.svg': 'image/svg+xml',
+    '.ico': 'image/x-icon',
+  };
+  return map[ext] || 'application/octet-stream';
+}
+
+function redactSecrets(text) {
+  if (!text || typeof text !== 'string') return text;
+  return text
+    .replace(/serviceKey=[^&\s"']+/gi, 'serviceKey=***')
+    .replace(/"serviceKey"\s*:\s*"[^"]*"/gi, '"serviceKey":"***"');
+}
+
+function sendJson(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(body));
+}
+
+function parseQuery(url) {
+  const q = url.searchParams;
+  return {
+    lat: q.get('lat'),
+    lng: q.get('lng'),
+    radius: q.get('radius') || '1000',
+    lang: q.get('lang') || 'jp',
+  };
+}
+
+function validateCoords(lat, lng) {
+  const la = Number(lat);
+  const ln = Number(lng);
+  if (!Number.isFinite(la) || !Number.isFinite(ln)) return null;
+  if (la < -90 || la > 90 || ln < -180 || ln > 180) return null;
+  return { lat: la, lng: ln };
+}
+
+async function proxyStories(params) {
+  const key = process.env.ODII_KEY;
+  if (!key || !String(key).trim()) {
+    const err = new Error('missing_key');
+    err.code = 'missing_key';
+    throw err;
+  }
+
+  const coords = validateCoords(params.lat, params.lng);
+  if (!coords) {
+    const err = new Error('invalid_coords');
+    err.code = 'invalid_coords';
+    throw err;
+  }
+
+  const radius = String(params.radius).replace(/[^\d]/g, '') || '1000';
+  const lang = String(params.lang).slice(0, 8);
+
+  const upstream = new URL(ODII_BASE);
+  upstream.searchParams.set('serviceKey', key.trim());
+  upstream.searchParams.set('MobileOS', 'ETC');
+  upstream.searchParams.set('MobileApp', 'DiveK');
+  upstream.searchParams.set('_type', 'json');
+  upstream.searchParams.set('mapX', String(coords.lng));
+  upstream.searchParams.set('mapY', String(coords.lat));
+  upstream.searchParams.set('radius', radius);
+  upstream.searchParams.set('langCode', lang);
+  upstream.searchParams.set('numOfRows', '30');
+  upstream.searchParams.set('pageNo', '1');
+
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 25000);
+  let response;
+  try {
+    response = await fetch(upstream.toString(), {
+      signal: ac.signal,
+      headers: { Accept: 'application/json' },
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const raw = await response.text();
+  const safeText = redactSecrets(raw);
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    const err = new Error('upstream_not_json');
+    err.code = 'upstream_not_json';
+    err.safePreview = safeText.slice(0, 400);
+    throw err;
+  }
+
+  return parsed;
+}
+
+function serveStatic(req, res, pathname) {
+  let filePath = pathname === '/' ? '/index.html' : pathname;
+  filePath = path.normalize(filePath).replace(/^(\.\.(\/|\\|$))+/, '');
+  const full = path.join(PUBLIC, filePath);
+
+  if (!full.startsWith(PUBLIC)) {
+    res.writeHead(403).end();
+    return;
+  }
+
+  fs.readFile(full, (err, data) => {
+    if (err) {
+      res.writeHead(err.code === 'ENOENT' ? 404 : 500).end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': contentType(full) });
+    res.end(data);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host}`);
+
+  if (req.method === 'GET' && url.pathname === '/api/stories') {
+    const params = parseQuery(url);
+    try {
+      const data = await proxyStories(params);
+      const body = JSON.stringify(data);
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+      });
+      res.end(redactSecrets(body));
+    } catch (e) {
+      if (e.code === 'missing_key') {
+        sendJson(res, 503, {
+          error: 'missing_odii_key',
+          message: KEY_HINT,
+        });
+        return;
+      }
+      if (e.code === 'invalid_coords') {
+        sendJson(res, 400, {
+          error: 'invalid_coords',
+          message: '위도·경도(lat, lng)를 올바르게 보내 주세요.',
+        });
+        return;
+      }
+      if (e.code === 'upstream_not_json') {
+        sendJson(res, 502, {
+          error: 'upstream_error',
+          message:
+            '오디 API가 JSON이 아닌 응답을 반환했습니다. 인증키 상태를 확인해 주세요.',
+          detail: e.safePreview,
+        });
+        return;
+      }
+      if (e.name === 'AbortError') {
+        sendJson(res, 504, {
+          error: 'timeout',
+          message: '오디 API 응답이 지연되어 중단했습니다.',
+        });
+        return;
+      }
+      sendJson(res, 502, {
+        error: 'proxy_error',
+        message: '오디 API 호출 중 문제가 발생했습니다.',
+      });
+    }
+    return;
+  }
+
+  if (req.method === 'GET') {
+    serveStatic(req, res, url.pathname);
+    return;
+  }
+
+  res.writeHead(405).end();
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  // Do not log secrets or env values
+  console.log(`Dive K Odii listening on http://127.0.0.1:${PORT}`);
+});
